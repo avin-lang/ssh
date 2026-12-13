@@ -53,7 +53,7 @@ private val ChunkSize = 32768
 //
 // A command started with a pseudo-terminal, or a shell, reads and writes the terminal: its standard
 // error arrives merged into its standard output, and `resize` tells it the terminal's new size.
-class Exec(
+class Exec private (
     private val link: Link,
     private val raw: RawChannel,
     private val mode: StderrMode,

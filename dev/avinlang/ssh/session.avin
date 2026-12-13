@@ -49,7 +49,7 @@ data StderrMode
 // `close()` closes every command still open first, then says goodbye to the server; a command used
 // after its session was closed answers `Closed`. A session nothing reaches and nothing closed is
 // given back by the collector, its commands first.
-class Session(private val link: Link): io.Close
+class Session private (private val link: Link): io.Close
   // The host and the port connected to, as given.
   host -> string = link.host
   port -> int = link.port

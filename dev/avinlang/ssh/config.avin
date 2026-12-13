@@ -85,7 +85,7 @@ impl HostConfig
 // of the file read first, and its lines count only where the line including them does. For every
 // keyword but `IdentityFile` the first value that applies wins; every `IdentityFile` that applies is
 // kept. Keywords the package does not use are passed over.
-class SshConfig(private val entries: Vector[Entry], val path: string)
+class SshConfig private (private val entries: Vector[Entry], val path: string)
   // What the configuration says about the host named `alias`.
   host(alias: string) -> Result[HostConfig, SshError]
     if alias.isEmpty then return Err(Invalid("no host was named"))

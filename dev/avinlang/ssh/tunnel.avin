@@ -18,7 +18,7 @@ private val TunnelChunk = 32768
 // more is coming, as a TCP half-close does, and reading goes on; `close` ends it. Closing the session
 // closes it, after which every operation answers `Closed`. Several run on one session at once, beside
 // its commands.
-class Tunnel(
+class Tunnel private (
     private val link: Link,
     private val raw: RawChannel,
     val host: string,
