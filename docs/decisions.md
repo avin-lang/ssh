@@ -69,6 +69,22 @@ drop lines it does not understand. `Pinned(fingerprint)` compares the SHA-256 fi
 an `AcceptAny` policy (left out: a runner that wants it can pin); failing on a missing file under
 `Strict` (it is a host not listed, the same decision). **Review with the user**: no accept-any.
 
+## The host key algorithms are asked for in OpenSSH's order, the listed types first
+
+A server with several host keys presents the one of the first algorithm in the client's list it also
+has, and libssh2's own list puts ECDSA before Ed25519; a host whose file line OpenSSH wrote for its
+Ed25519 key would present ECDSA and be refused as unknown. Before the handshake a session sets
+`libssh2_session_method_pref(LIBSSH2_METHOD_HOSTKEY)` as OpenSSH orders `HostKeyAlgorithms`: the
+algorithms of the key types the known-hosts file holds for the host first, then the rest in
+OpenSSH's default order (Ed25519, ECDSA P-256/384/521, `rsa-sha2-512`, `rsa-sha2-256`; no DSA and no
+SHA-1 `ssh-rsa`, which OpenSSH no longer offers). The types listed are found with
+`libssh2_knownhost_checkp` itself, checking a one-byte key of each type: a mismatch means the host has
+a line of that type. So the host is matched exactly as the check after the handshake matches it —
+`[host]:port` and the host alone, plain or hashed — and the two cannot disagree. `Pinned` reads no
+file and asks in the default order. *Alternatives*: parsing the file in the package (a second
+matcher, which hashed names and libssh2's port rules would have to copy); libssh2's own order (ECDSA
+first, refusing the hosts OpenSSH recorded by their Ed25519 key).
+
 ## Logins: agent, key file, password; keyboard-interactive is not bound
 
 `authMethods(user)` asks once per user (`libssh2_userauth_list`, which is itself a `none` login, so a

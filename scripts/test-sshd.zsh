@@ -20,8 +20,14 @@
 #   stranger        a key the server does not authorize (and stranger.pub)
 #   restricted      a key the server authorizes with `no-pty,no-port-forwarding`, so it refuses
 #                   every terminal and every tunnel asked for under it (and restricted.pub)
-#   known_hosts     the server's host key under [127.0.0.1]:PORT and [localhost]:PORT
+#   known_hosts     the server's Ed25519 host key under [127.0.0.1]:PORT and [localhost]:PORT
 #   other_hosts     another key under the same names, as a host whose key changed
+#   host_ecdsa, host_rsa
+#                   the server's ECDSA and RSA host keys, beside its Ed25519 one
+#   ecdsa_hosts     the server's ECDSA key alone under [127.0.0.1]:PORT
+#   rsa_hosts       its RSA key alone under the same name
+#   both_hosts      its ECDSA key, then known_hosts' lines
+#   hashed_hosts    ecdsa_hosts with the name hashed, as `ssh-keygen -H` writes it
 #   agent.sock      the private ssh-agent, holding `client`
 
 set -e
@@ -97,6 +103,29 @@ EOF
     if [[ ! -f $root/restricted ]]; then
       ssh-keygen -q -t ed25519 -N '' -C 'avin ssh test restricted' -f $root/restricted
       print -r -- "no-pty,no-port-forwarding $(<$root/restricted.pub)" >> $root/authorized_keys
+    fi
+    if [[ ! -f $root/host_ecdsa ]]; then
+      ssh-keygen -q -t ecdsa -b 256 -N '' -C 'avin ssh test host ecdsa' -f $root/host_ecdsa
+      ssh-keygen -q -t rsa -b 3072 -N '' -C 'avin ssh test host rsa' -f $root/host_rsa
+      print -r -- "HostKey $root/host_ecdsa" >> $root/sshd_config
+      print -r -- "HostKey $root/host_rsa" >> $root/sshd_config
+      ecdsakey=$(cut -d' ' -f1,2 $root/host_ecdsa.pub)
+      rsakey=$(cut -d' ' -f1,2 $root/host_rsa.pub)
+      print -r -- "[127.0.0.1]:$port $ecdsakey" > $root/ecdsa_hosts
+      print -r -- "[127.0.0.1]:$port $rsakey" > $root/rsa_hosts
+      cat $root/ecdsa_hosts $root/known_hosts > $root/both_hosts
+      cp $root/ecdsa_hosts $root/hashed_hosts
+      ssh-keygen -q -H -f $root/hashed_hosts > /dev/null 2>&1
+      rm -f $root/hashed_hosts.old
+      # A server started before the new keys reloads its configuration.
+      if running; then
+        kill $(<$root/sshd.pid)
+        for i in {1..50}; do
+          running || break
+          sleep 0.1
+        done
+        rm -f $root/sshd.pid
+      fi
     fi
     if ! running; then
       /usr/sbin/sshd -f $root/sshd_config -E $root/sshd.log

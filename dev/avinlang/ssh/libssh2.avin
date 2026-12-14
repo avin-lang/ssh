@@ -105,6 +105,9 @@ private val extendedMerge: int
 @c(const: "SSH_EXTENDED_DATA_STDERR")
 private val stderrStream: int
 
+@c(const: "LIBSSH2_METHOD_HOSTKEY")
+private val methodHostKey: int
+
 @c(const: "LIBSSH2_KNOWNHOST_FILE_OPENSSH")
 private val knownHostFileOpenssh: int
 
@@ -199,6 +202,9 @@ private class RawSession
 
   @c("int libssh2_session_handshake(LIBSSH2_SESSION *self, libssh2_socket_t sock)", hold: "sock")
   handshake(sock: int) -> Result[unit, int]
+
+  @c("int libssh2_session_method_pref(LIBSSH2_SESSION *self, int method_type, const char *prefs)")
+  methodPref(methodType: int, prefs: string) -> int
 
   @c("int libssh2_session_block_directions(LIBSSH2_SESSION *self)")
   blockDirections() -> int

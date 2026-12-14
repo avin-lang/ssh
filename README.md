@@ -170,7 +170,10 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   host and port, `AcceptNew` adds a host it does not list to the file, and `Pinned(fingerprint)`
   takes exactly the key with that SHA-256 fingerprint. A key the file does not list is
   `UnknownHostKey`, a different one `ChangedHostKey`, each with the server's fingerprint.
-  `hostKeyFingerprint()` answers it as `ssh-keygen -l` writes it.
+  `hostKeyFingerprint()` answers it as `ssh-keygen -l` writes it. As OpenSSH does, a session asks the
+  server first for the types of key the file lists for the host, so a server with several host keys
+  presents the one the file holds; a host it does not list is asked in OpenSSH's default order
+  (Ed25519, ECDSA, RSA signed with SHA-2), which `hostKeyAlgorithms(host, port, knownHosts)` answers.
 - **Logging in**: `authAgent(user)` (the agent `SSH_AUTH_SOCK` names, or one at a path),
   `authKey(user, privateKeyPath, passphrase)` and `authPassword(user, password)`; `authMethods(user)`
   answers what the server offers. A refusal is `AuthFailed(method, offered)`; a key file that cannot
@@ -229,7 +232,7 @@ val s = connecting.withPermit(() -> Session.connect(host))?
 ## Testing
 
 The tests run against a private, unprivileged `sshd` of their own, on 127.0.0.1 port 22220, with its
-own host key, authorized keys and SSH agent. Start it from a directory with a short path, `/tmp/…`:
+own host keys (Ed25519, ECDSA and RSA), authorized keys and SSH agent. Start it from a directory with a short path, `/tmp/…`:
 the agent's socket lives in it, and a socket's path may not be longer than about a hundred bytes.
 
 ```sh

@@ -50,6 +50,68 @@ private keyName(kind: int) -> Option[string] = kind match
   6 -> Some("ssh-ed25519")
   _ -> None
 
+// A type of host key a known-hosts line names, by its known-hosts mask, and the host key algorithms
+// that present a key of that type.
+private data KeyFamily(mask: int, algorithms: Vector[string])
+
+// Every type a session asks for, in OpenSSH's default order: Ed25519, then ECDSA, then RSA signed with
+// SHA-2. DSA and RSA signed with SHA-1 are left out, as OpenSSH leaves them out.
+private families() -> Vector[KeyFamily] = [
+  KeyFamily(knownKeyEd25519, ["ssh-ed25519"]),
+  KeyFamily(knownKeyEcdsa256, ["ecdsa-sha2-nistp256"]),
+  KeyFamily(knownKeyEcdsa384, ["ecdsa-sha2-nistp384"]),
+  KeyFamily(knownKeyEcdsa521, ["ecdsa-sha2-nistp521"]),
+  KeyFamily(knownKeyRsa, ["rsa-sha2-512", "rsa-sha2-256"])
+]
+
+// The host key algorithms of every family, those of the families `listed` answers true for first,
+// each part in the default order.
+private ordered(listed: (KeyFamily) -> bool) -> Vector[string]
+  val first = Buffer[string]()
+  val rest = Buffer[string]()
+  for f in families()
+    val wanted = listed(f)
+    for a in f.algorithms
+      if wanted then first.addOne(a) else rest.addOne(a)
+  for a in rest
+    first.addOne(a)
+  first.toVector
+
+// The host key algorithms a session to `host` at `port` asks the server for, most wanted first, as
+// OpenSSH orders them: those that present a type of key `knownHosts` lists for the host come first, so
+// the server presents a key the file can vouch for, then the rest in the default order (Ed25519, ECDSA,
+// RSA signed with SHA-2). The host is matched as the host key's check matches it: under `[host]:port`
+// or the host alone, written plainly or hashed. A file that does not exist lists nothing.
+hostKeyAlgorithms(host: string, port: int, knownHosts: string) -> Result[Vector[string], SshError]
+  noNul(host, "host")?
+  val init = ready()
+  if init != 0 then return Err(Failed(init, "libssh2 could not be initialized"))
+  val raw = sessionInit() match
+    Some(r) -> r
+    None -> return Err(Failed(0, "libssh2 could not make a session"))
+  defer _ = raw.close()
+  algorithmsFor(raw, host, port, knownHosts)
+
+// The host key algorithms for `host` at `port` by the known-hosts file at `path`, read through `raw`.
+// A family is listed where checking a key of its type that no line holds is a mismatch: libssh2 answers
+// a mismatch exactly where the host has a line with a key of that type.
+private algorithmsFor(raw: RawSession, host: string, port: int, path: string) -> Result[Vector[string], SshError]
+  if !fs.exists(path) then return Ok(ordered(_ -> false))
+  val list = raw.knownHosts() match
+    Some(l) -> l
+    None -> return Err(KnownHosts(path, "libssh2 could not make a list of known hosts"))
+  defer _ = list.close()
+  if list.readFile(path, knownHostFileOpenssh) < 0
+    return Err(KnownHosts(path, "the file could not be read as an OpenSSH known-hosts file"))
+  // One byte is no key of any type, so no line holds it.
+  val probe = Array.fill(1, byte(0))
+  val listed = Buffer[int]()
+  for f in families()
+    val found = list.check(host, port, probe, knownHostTypePlain | knownHostKeyRaw | f.mask)
+    if found == checkMismatch then listed.addOne(f.mask)
+    else if found != checkNotFound then return Err(KnownHosts(path, "libssh2 could not check the host against it"))
+  Ok(ordered(f -> listed.contains(f.mask)))
+
 // The name a known-hosts file gives the host at `port`: the host alone at 22, `[host]:port` elsewhere.
 private knownName(host: string, port: int) -> string = if port == 22 then host else s"[$host]:$port"
 

@@ -291,8 +291,16 @@ private opened(tcpHost: string, tcpPort: int, host: string, port: int, options: 
   var done = false
   defer
     if !done then link.abandon()
+  val knownHosts = options.knownHosts.getOrElse(defaultKnownHosts())
+  // The server presents the key of the first algorithm both sides take, so a host the file lists is
+  // asked first for a key of a type the file holds for it, as OpenSSH asks.
+  val algorithms = options.hostKeys match
+    Pinned(_) -> ordered(_ -> false)
+    _ -> algorithmsFor(raw, host, port, knownHosts)?
+  val pref = raw.methodPref(methodHostKey, algorithms.mkString(","))
+  if pref != 0 then return Err(Failed(pref, "libssh2 took none of the host key algorithms"))
   link.handshake()?
-  verifyHostKey(raw, host, port, options.hostKeys, options.knownHosts.getOrElse(defaultKnownHosts()))?
+  verifyHostKey(raw, host, port, options.hostKeys, knownHosts)?
   options.keepalive.foreach(d -> raw.keepaliveConfig(1, if d.micros < 2000000 then 2 else d.micros / 1000000))
   done = true
   Ok(Session(link))

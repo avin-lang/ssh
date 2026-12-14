@@ -1,0 +1,124 @@
+module tests
+
+// The order a session asks the server for host key algorithms in: OpenSSH's default order where the
+// known-hosts file lists no key for the host, and the types it lists for the host first where it does,
+// matched as the host key's check matches the host (`[host]:port` or the host alone, plain or hashed).
+import avin.fs
+
+import dev.avinlang.ssh.{KnownHosts, hostKeyAlgorithms}
+
+private val ed25519 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMFERpU21HmPAoX1Rx5q9nRU+1HkHxgCqRRVwq71DOvD"
+
+private val ecdsa256 =
+  "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBBmyg1LF/E9L1mhoiHfM8Qgu7yUXOPgoaWoon5LeKPsXgx3QRyIoJWATTjuNUpwHVwxyFQFrbvIs9Ie9l7b4Tb0="
+
+private val ecdsa384 =
+  "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBG5zO/s0QeQnXK5NYLaEz3i6G+/EOSOqWwWg1VaDpsVvvWnFkgAoZcRd1JMGQXh6YcugxswkxEnIk2aOvfM2XAX+sO31478op0OFZye5RShPHdm03gk/KufLFfAZwJJt6Q=="
+
+private val rsa =
+  "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDql0Cjy5goYapuGCrJlskyeGWtxrpetuUHB5nkUMEcrMWVjtLntBQ54Zp4xz2gaM6F2V+H2Kinu7mDZiw2RrTBelxzS496JZy/7wshIzhpZ39/+Dmh4VaXhK5BJ2JSjuRfVzuYWDTn/B/HOEk1/fsj0GLWt+o2HLTjuxCK3yxw8Q=="
+
+// OpenSSH's default order, which a host the file does not list is asked in.
+private val defaultOrder =
+  ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+
+// The order for `host` at `port` by a known-hosts file holding `text`.
+orderFor(text: string, host: string = "web1", port: int = 22) -> Vector[string]
+  val d = local(fs.tempDir("ssh-hostkey-order"))
+  defer _ = d.close()
+  val path = s"${d.path}/known_hosts"
+  local(fs.writeText(path, text))
+  made(hostKeyAlgorithms(host, port, path))
+
+@test("a host the file does not list is asked in OpenSSH's default order, Ed25519 first")
+noneListed()
+  assertEq(orderFor(""), defaultOrder)
+  assertEq(made(hostKeyAlgorithms("web1", 22, "/no/such/dir/known_hosts")), defaultOrder)
+
+@test("a host listed with an Ed25519 key only is asked for Ed25519 first")
+ed25519Only()
+  assertEq(orderFor(s"web1 $ed25519\n"), defaultOrder)
+
+@test("a host listed with an ECDSA key only is asked for that ECDSA first, Ed25519 after it")
+ecdsaOnly()
+  assertEq(
+    orderFor(s"web1 $ecdsa256\n"),
+    ["ecdsa-sha2-nistp256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+  )
+  assertEq(
+    orderFor(s"web1 $ecdsa384\n"),
+    ["ecdsa-sha2-nistp384", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+  )
+
+@test("a host listed with Ed25519 and ECDSA keys is asked for both first, in the default order")
+both()
+  val expected = defaultOrder
+  assertEq(orderFor(s"web1 $ecdsa256\nweb1 $ed25519\n"), expected)
+  assertEq(orderFor(s"web1 $ed25519\nweb1 $ecdsa256\n"), expected)
+  assertEq(
+    orderFor(s"web1 $ecdsa384\nweb1 $ecdsa256\n"),
+    ["ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ssh-ed25519", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+  )
+
+@test("a host listed with an RSA key is asked for RSA signed with SHA-2 first")
+rsaOnly()
+  assertEq(
+    orderFor(s"web1 $rsa\n"),
+    ["rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+  )
+
+@test("a host at another port is looked up as [host]:port")
+otherPort()
+  val ecdsaFirst =
+    ["ecdsa-sha2-nistp256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+  val rsaFirst =
+    ["rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+  assertEq(orderFor(s"[web1]:2222 $ecdsa256\n", port = 2222), ecdsaFirst)
+  // The host at 22 is not the host at 2222.
+  assertEq(orderFor(s"[web1]:2222 $ecdsa256\n"), defaultOrder)
+  assertEq(orderFor(s"[web1]:2222 $ecdsa256\n", port = 2223), defaultOrder)
+  // `[host]:22` names the host at 22 too.
+  assertEq(orderFor(s"[web1]:22 $ecdsa256\n"), ecdsaFirst)
+  // The host alone is read at every port, as the host key's check reads it.
+  assertEq(orderFor(s"web1 $rsa\n", port = 2222), rsaFirst)
+  assertEq(
+    orderFor(s"[web1]:2222 $ecdsa256\nweb1 $rsa\n", port = 2222),
+    ["ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+  )
+
+@test("hashed lines are matched by the host they hash")
+hashed()
+  // The first name hashes `web1`, the second `[web1]:2222`.
+  val web1 = "|1|R0qhdr7O+QCbWKoM1FhAk1XHZyQ=|Mp5Q6WVZFlY3t0huPqHrx4JuBB0="
+  val web1At2222 = "|1|O2oY0YmvwAG66ca0M4o1/f/Xfm0=|7xV8AqU+WWH/lH2QP97utFRj2BQ="
+  val text = s"$web1 $ecdsa256\n$web1At2222 $rsa\n"
+  assertEq(
+    orderFor(text),
+    ["ecdsa-sha2-nistp256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+  )
+  // At 2222 both lines are the host's: `[web1]:2222`'s and the host alone's.
+  assertEq(
+    orderFor(text, port = 2222),
+    ["ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+  )
+  assertEq(orderFor(s"$web1At2222 $rsa\n", port = 2222)(0), "rsa-sha2-512")
+  assertEq(orderFor(s"$web1At2222 $rsa\n"), defaultOrder)
+  assertEq(orderFor(text, host = "web2"), defaultOrder)
+
+@test("another host's keys change nothing")
+otherHost()
+  val text = s"web2 $ecdsa256\n[web1]:2222 $rsa\napp.example.com $ecdsa384\n"
+  assertEq(orderFor(text), defaultOrder)
+  // A comma-separated list of names counts each of them.
+  assertEq(orderFor(s"web2,web1 $ecdsa256\n")(0), "ecdsa-sha2-nistp256")
+
+@test("a file that is not a known-hosts file is a KnownHosts error naming it")
+unreadable()
+  val d = local(fs.tempDir("ssh-hostkey-order"))
+  defer _ = d.close()
+  val path = s"${d.path}/known_hosts"
+  local(fs.writeText(path, "web1 ssh-ed25519\n"))
+  hostKeyAlgorithms("web1", 22, path) match
+    Err(KnownHosts(p, _)) -> assertEq(p, path)
+    Ok(order) -> fail(s"read as $order")
+    Err(e) -> fail(s"expected KnownHosts, got ${e.message}")

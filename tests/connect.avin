@@ -129,6 +129,47 @@ acceptNewAfterUnendedLine()
     assert(lines(1).startsWith(s"[127.0.0.1]:$port ssh-ed25519 "))
     assertEq(lines(2), "")
 
+// The fingerprint of the key the server presents to a Strict session reading `file` in `dir`.
+presented(dir: string, port: int, file: string) -> string
+  val s = made(Session.connect("127.0.0.1", port, Options(knownHosts = Some(s"$dir/$file"))))
+  defer _ = s.close()
+  made(s.hostKeyFingerprint())
+
+@test("a server with several host keys presents the type the file lists for the host")
+listedTypeFirst()
+  if server() is Some((dir, port, _))
+    // The server holds Ed25519, ECDSA and RSA keys; each file lists one, and Strict takes each.
+    val ed25519 = presented(dir, port, "known_hosts")
+    val ecdsa = presented(dir, port, "ecdsa_hosts")
+    val rsa = presented(dir, port, "rsa_hosts")
+    assert(ed25519 != ecdsa)
+    assert(ed25519 != rsa)
+    assert(ecdsa != rsa)
+    // Ed25519 and ECDSA both listed: Ed25519, first in the default order.
+    assertEq(presented(dir, port, "both_hosts"), ed25519)
+    // A hashed line is read for its type as for the check.
+    assertEq(presented(dir, port, "hashed_hosts"), ecdsa)
+
+@test("a host the file does not list is offered Ed25519 first, and AcceptNew records that key")
+unlistedTypeOrder()
+  if server() is Some((dir, port, _))
+    val path = s"$dir/accepted_order_hosts"
+    if fs.exists(path) then made(fs.remove(path).mapErr(e -> fail(e.message)))
+    failure(Session.connect("127.0.0.1", port, Options(knownHosts = Some(path)))) match
+      UnknownHostKey(_, _, fp) -> assertEq(fp, presented(dir, port, "known_hosts"))
+      e -> fail(s"expected UnknownHostKey, got ${e.message}")
+    val s = made(Session.connect("127.0.0.1", port, Options(knownHosts = Some(path), hostKeys = AcceptNew)))
+    _ = s.close()
+    assert(fs.readText(path).getOrElse("").startsWith(s"[127.0.0.1]:$port ssh-ed25519 "))
+
+@test("a pinned session asks in the default order, so pinning the Ed25519 key connects")
+pinnedOrder()
+  if server() is Some((dir, port, _))
+    val fp = presented(dir, port, "known_hosts")
+    val s = made(Session.connect("127.0.0.1", port, Options(hostKeys = Pinned(fp))))
+    assertEq(made(s.hostKeyFingerprint()), fp)
+    _ = s.close()
+
 @test("a pinned fingerprint is all that is checked: the right one connects without a known_hosts file")
 pinned()
   if server() is Some((dir, port, _))
