@@ -58,7 +58,7 @@ class Session private (private val link: Link): io.Close
   isOpen -> bool = link.isOpen
 
   // Whether the server has accepted a login.
-  isAuthenticated -> bool = !link.closed && link.raw.authenticated()
+  isAuthenticated -> bool = not link.closed and link.raw.authenticated()
 
   // The SHA-256 fingerprint of the server's host key, as `ssh-keygen -l` writes it.
   hostKeyFingerprint() -> Result[string, SshError]
@@ -89,7 +89,7 @@ class Session private (private val link: Link): io.Close
     if passphrase.exists(p -> p.contains("\u0000")) then return Err(Invalid("the passphrase holds U+0000"))
     val methods = link.methodsFor(user)?
     if link.raw.authenticated() then return Ok(())
-    if !methods.contains("publickey") then return Err(AuthFailed("publickey", methods))
+    if not methods.contains("publickey") then return Err(AuthFailed("publickey", methods))
     val rc = link.retrying(
       "log in with a key",
       () -> link.raw.authKeyFile(user, long(user.byteLength), None, privateKey, passphrase)
@@ -103,7 +103,7 @@ class Session private (private val link: Link): io.Close
     if password.contains("\u0000") then return Err(Invalid("the password holds U+0000"))
     val methods = link.methodsFor(user)?
     if link.raw.authenticated() then return Ok(())
-    if !methods.contains("password") then return Err(AuthFailed("password", methods))
+    if not methods.contains("password") then return Err(AuthFailed("password", methods))
     val rc = link.retrying(
       "log in with a password",
       () -> link.raw.authPassword(user, long(user.byteLength), password, long(password.byteLength))
@@ -119,7 +119,7 @@ class Session private (private val link: Link): io.Close
     if socket.exists(p -> p.contains("\u0000")) then return Err(Invalid("the agent's socket path holds U+0000"))
     val methods = link.methodsFor(user)?
     if link.raw.authenticated() then return Ok(())
-    if !methods.contains("publickey") then return Err(AuthFailed("publickey", methods))
+    if not methods.contains("publickey") then return Err(AuthFailed("publickey", methods))
     val agent = link.raw.agent() match
       Some(a) -> a
       None -> return Err(Agent("libssh2 could not make a connection to an agent"))
@@ -138,7 +138,7 @@ class Session private (private val link: Link): io.Close
       tried += 1
       val answer = link.retrying("log in with the agent", () -> agent.userauth(user, key))?
       if answer == 0 then return Ok(())
-      if answer != authenticationFailed && answer != publickeyUnverified
+      if answer != authenticationFailed and answer != publickeyUnverified
         return Err(link.authFailure(answer, "agent", ""))
       prev = Some(key)
     if tried == 0 then Err(Agent("the agent holds no keys")) else Err(AuthFailed("agent", methods))
@@ -172,11 +172,11 @@ class Session private (private val link: Link): io.Close
     pty match
       Some(p) -> p.valid()?
       None -> ()
-    if !link.raw.authenticated() then return Err(NotAuthenticated)
+    if not link.raw.authenticated() then return Err(NotAuthenticated)
     val ch = link.channel()?
     var running = false
     defer
-      if !running then link.retire(ch)
+      if not running then link.retire(ch)
     val mode = stderr match
       Separate -> -1
       Merge -> extendedMerge
@@ -212,8 +212,8 @@ class Session private (private val link: Link): io.Close
     var truncated = false
     loop
       e.next()? match
-        Some(Stdout(bytes)) -> truncated = kept(out, bytes, limit) || truncated
-        Some(Stderr(bytes)) -> truncated = kept(err, bytes, limit) || truncated
+        Some(Stdout(bytes)) -> truncated = kept(out, bytes, limit) or truncated
+        Some(Stderr(bytes)) -> truncated = kept(err, bytes, limit) or truncated
         None -> break
     val status = e.wait()?
     Ok(Output(status, out.toArray(), err.toArray(), truncated))
@@ -225,8 +225,8 @@ class Session private (private val link: Link): io.Close
   tunnel(host: string, port: int) -> Result[Tunnel, SshError]
     link.usable()?
     noNul(host, "host")?
-    if !(0 <= port <= 65535) then return Err(Invalid(s"no TCP port is numbered $port"))
-    if !link.raw.authenticated() then return Err(NotAuthenticated)
+    if not (0 <= port <= 65535) then return Err(Invalid(s"no TCP port is numbered $port"))
+    if not link.raw.authenticated() then return Err(NotAuthenticated)
     val ch = link.tunnel(host, port)?
     link.channels.addOne(ch)
     Ok(Tunnel(link, ch, host, port))
@@ -234,7 +234,7 @@ class Session private (private val link: Link): io.Close
   // Starts the SFTP subsystem, to transfer files over. `ChannelRefused` where the server runs none.
   sftp() -> Result[Sftp, SshError]
     link.usable()?
-    if !link.raw.authenticated() then return Err(NotAuthenticated)
+    if not link.raw.authenticated() then return Err(NotAuthenticated)
     val s = link.sftp()?
     Ok(Sftp(link, s))
 
@@ -290,7 +290,7 @@ private opened(tcpHost: string, tcpPort: int, host: string, port: int, options: 
   val link = Link(raw, Socket(sock), host, port, options)
   var done = false
   defer
-    if !done then link.abandon()
+    if not done then link.abandon()
   val knownHosts = options.knownHosts.getOrElse(defaultKnownHosts())
   // The server presents the key of the first algorithm both sides take, so a host the file lists is
   // asked first for a key of a type the file holds for it, as OpenSSH asks.

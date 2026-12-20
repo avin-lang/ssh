@@ -17,7 +17,7 @@ class Pattern(private val size: long): io.Reader
   override read(max: int) -> Result[Array[byte], IoError]
     val n = if size - at < long(max) then int(size - at) else max
     val from = at
-    val out = Array.tabulate(n, i -> byte(int((from + long(i)) % 251)))
+    val out = Array.tabulate(n, i -> byte(int((from + long(i)) rem 251)))
     at += long(n)
     Ok(out)
 
@@ -30,7 +30,7 @@ class Checker: io.ByteWriter
 
   override write(bytes: Array[byte]) -> Result[unit, IoError]
     for i in 0 ..< bytes.length
-      if bytes(i) != byte(int((count + long(i)) % 251)) then wrong = true
+      if bytes(i) != byte(int((count + long(i)) rem 251)) then wrong = true
     count += long(bytes.length)
     if bytes.length > largest then largest = bytes.length
     Ok(())
@@ -85,7 +85,7 @@ roundTrips()
       val check = Checker()
       assertEq(made(sftp.download(remote, check)), size)
       assertEq(check.count, size)
-      assert(!check.wrong)
+      assert(not check.wrong)
       // Memory stays bounded: no piece larger than one transfer's chunk.
       assert(check.largest <= 65536)
 
@@ -98,7 +98,7 @@ files()
     defer _ = t.close()
     val sftp = made(s.sftp())
     defer _ = sftp.close()
-    val data = Array.tabulate(3000000, i -> byte((i * 7) % 256))
+    val data = Array.tabulate(3000000, i -> byte((i * 7) rem 256))
     local(fs.writeBytes(s"${t.path}/local", data))
     assertEq(made(sftp.putFile(s"${t.path}/local", s"${t.path}/remote")), long(3000000))
     assertEq(made(sftp.getFile(s"${t.path}/remote", s"${t.path}/back")), long(3000000))
@@ -152,7 +152,7 @@ remoteOperations()
     made(sftp.mkdir(d, 0o700))
     val info = made(sftp.stat(d))
     assert(info.isDir)
-    assert(!info.isFile)
+    assert(not info.isFile)
     assertEq(info.permissions & 0o777, 0o700)
     assert(info.modified > 0)
     // Making it again fails: it exists.
@@ -166,7 +166,7 @@ remoteOperations()
     assert(failure(sftp.removeDir(d)) is SftpFailed(_, _, _))
     made(sftp.remove(s"$d/f"))
     made(sftp.removeDir(d))
-    assert(!fs.exists(d))
+    assert(not fs.exists(d))
 
 @test("a failing local side is Local, and the subsystem goes on")
 localFailures()
@@ -203,14 +203,14 @@ closedUse()
     val s = loggedIn(dir, port, user)
     val a = made(s.sftp())
     local(a.close())
-    assert(!a.isOpen)
+    assert(not a.isOpen)
     assert(failure(a.stat("/")) is Closed)
     // Closing again does nothing.
     local(a.close())
     val b = made(s.sftp())
     assert(made(b.stat("/")).isDir)
     local(s.close())
-    assert(!b.isOpen)
+    assert(not b.isOpen)
     assert(failure(b.stat("/")) is Closed)
     assert(failure(b.upload(Pattern(1), "/tmp/x")) is Closed)
     local(b.close())
@@ -228,7 +228,7 @@ shared()
     val c = Checker()
     made(b.download(s"${t.path}/a", c))
     assertEq(c.count, long(70000))
-    assert(!c.wrong)
+    assert(not c.wrong)
     assertEq(made(s.run(s"wc -c < ${t.path}/a")).stdoutText.trim, "70000")
     local(a.close())
     assert(made(b.stat(s"${t.path}/a")).isFile)
@@ -268,12 +268,12 @@ timeoutMidUpload()
     made(s.authKey(user, s"$dir/client"))
     val sftp = made(s.sftp())
     val server = made(other.run("pgrep -n -x sftp-server")).stdoutText.trim
-    assert(!server.isEmpty)
+    assert(not server.isEmpty)
     assert(made(other.run(s"kill -STOP $server")).success)
     failure(sftp.upload(Pattern(long(1) << 30), s"${t.path}/big")) match
       TimedOut(_) -> ()
       e -> fail(e.message)
-    assert(!s.isOpen)
+    assert(not s.isOpen)
     assert(failure(sftp.stat("/")) is Interrupted)
     val closing = monotonic()
     local(s.close())

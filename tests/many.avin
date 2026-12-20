@@ -22,7 +22,7 @@ private val connecting = Semaphore(64)
 private oneSession(dir: string, port: int, user: string, i: int, open: WaitGroup) -> string
   var counted = false
   defer
-    if !counted then open.done()
+    if not counted then open.done()
   connecting.withPermit(() -> Session.connect("127.0.0.1", port, testOptions(dir))) match
     Err(e) -> s"connect: ${e.message}"
     Ok(s) ->
@@ -32,7 +32,7 @@ private oneSession(dir: string, port: int, user: string, i: int, open: WaitGroup
         Ok(_) ->
           counted = true
           open.done()
-          if !open.waitFor(seconds(60)) then return "not every session logged in"
+          if not open.waitFor(seconds(60)) then return "not every session logged in"
           s.run(s"echo $i") match
             Ok(o) -> o.stdoutText.trim
             Err(e) -> s"run: ${e.message}"
@@ -58,7 +58,7 @@ collected()
       val s = loggedIn(dir, port, user)
       // A command left open, its output unread, and a session nobody closes.
       _ = made(s.exec("echo left"))
-      if i % 3 == 0
+      if i rem 3 == 0
         val e = made(s.exec("cat"))
         made(e.stdin("x".utf8))
     // Sessions made after them still work.

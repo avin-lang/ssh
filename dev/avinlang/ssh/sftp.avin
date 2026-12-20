@@ -32,7 +32,7 @@ class Sftp private (private val link: Link, private val raw: RawSftp): io.Close
   private var closed = false
 
   // Whether it can still be used: neither it nor its session closed.
-  isOpen -> bool = !closed && link.isOpen
+  isOpen -> bool = not closed and link.isOpen
 
   // Writes everything `from` gives to the remote file `to`, made with the permission bits `mode` where
   // it does not exist and emptied first where it does, and answers how many bytes were written.
@@ -44,7 +44,7 @@ class Sftp private (private val link: Link, private val raw: RawSftp): io.Close
     val f = link.openFile(raw, to, fxfWrite | fxfCreate | fxfTruncate, mode)?
     var finished = false
     defer
-      if !finished then _ = link.closeFile(f)
+      if not finished then _ = link.closeFile(f)
     var total: long = 0
     loop
       val piece = from.read(TransferChunk).mapErr(e -> Local(e))?

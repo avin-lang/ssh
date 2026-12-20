@@ -58,7 +58,7 @@ private class Socket(val fd: int): Readiness, Writability
   // once where it is asked to wait for nothing.
   waitWith(local: ByteStream, read: bool, write: bool, host: int)
     if host == 0
-      if read && write
+      if read and write
         select
           local.readable() -> ()
           local.writable() -> ()
@@ -69,7 +69,7 @@ private class Socket(val fd: int): Readiness, Writability
         select
           local.writable() -> ()
     elif host == 1
-      if read && write
+      if read and write
         select
           self.readable() -> ()
           local.readable() -> ()
@@ -85,7 +85,7 @@ private class Socket(val fd: int): Readiness, Writability
       else
         select
           self.readable() -> ()
-    elif read && write
+    elif read and write
       select
         self.writable() -> ()
         local.readable() -> ()
@@ -106,10 +106,10 @@ private class Socket(val fd: int): Readiness, Writability
   // `LIBSSH2_SESSION_BLOCK_*` bits (reading where it holds neither), at most `limit` where it is
   // positive: `true` once ready, `false` where the time ran out first.
   wait(directions: int, limit: Duration) -> bool
-    val inbound = directions & blockInbound != 0 || directions & blockOutbound == 0
+    val inbound = directions & blockInbound != 0 or directions & blockOutbound == 0
     val outbound = directions & blockOutbound != 0
     if limit.micros > 0
-      if inbound && outbound
+      if inbound and outbound
         select
           self.readable() -> true
           self.writable() -> true
@@ -122,7 +122,7 @@ private class Socket(val fd: int): Readiness, Writability
         select
           self.readable() -> true
           after limit -> false
-    elif inbound && outbound
+    elif inbound and outbound
       select
         self.readable() -> true
         self.writable() -> true

@@ -27,7 +27,7 @@ defaultKnownHosts() -> string = process.homeDir() match
 private fingerprintOf(hash: Array[byte]) -> string =
   val text = encoding.toBase64(hash.toVector)
   var end = text.byteLength
-  while end > 0 && text.byteAt(end - 1) == byte(int('='))
+  while end > 0 and text.byteAt(end - 1) == byte(int('='))
     end -= 1
   s"SHA256:${text.slice(0, end)}"
 
@@ -96,7 +96,7 @@ hostKeyAlgorithms(host: string, port: int, knownHosts: string) -> Result[Vector[
 // A family is listed where checking a key of its type that no line holds is a mismatch: libssh2 answers
 // a mismatch exactly where the host has a line with a key of that type.
 private algorithmsFor(raw: RawSession, host: string, port: int, path: string) -> Result[Vector[string], SshError]
-  if !fs.exists(path) then return Ok(ordered(_ -> false))
+  if not fs.exists(path) then return Ok(ordered(_ -> false))
   val list = raw.knownHosts() match
     Some(l) -> l
     None -> return Err(KnownHosts(path, "libssh2 could not make a list of known hosts"))
@@ -140,7 +140,7 @@ private verifyHostKey(
         None -> return Err(KnownHosts(path, "libssh2 could not make a list of known hosts"))
       defer _ = list.close()
       val present = fs.exists(path)
-      if present && list.readFile(path, knownHostFileOpenssh) < 0
+      if present and list.readFile(path, knownHostFileOpenssh) < 0
         return Err(KnownHosts(path, "the file could not be read as an OpenSSH known-hosts file"))
       val found = if present then list.check(
         host,
@@ -162,20 +162,20 @@ private added(path: string, host: string, port: int, kind: int, key: Array[byte]
     Some(n) -> n
     None -> return Err(KnownHosts(path, s"the server's key is of a type ($kind) a known-hosts line cannot name"))
   val slash = lastSlash(path)
-  if slash > 0 && !fs.exists(path.slice(0, slash))
+  if slash > 0 and not fs.exists(path.slice(0, slash))
     fs.createDirAll(path.slice(0, slash)).mapErr(e -> KnownHosts(path, e.message))?
   val line = s"${knownName(host, port)} $name ${encoding.toBase64(key.toVector)}\n"
   // A file whose last line has no end gets one first, so the new line stands on its own.
   val before =
     if fs.exists(path)
       val text = fs.readText(path).mapErr(e -> KnownHosts(path, e.message))?
-      if text.byteLength > 0 && text.byteAt(text.byteLength - 1) != byte(10) then "\n" else ""
+      if text.byteLength > 0 and text.byteAt(text.byteLength - 1) != byte(10) then "\n" else ""
     else ""
   fs.appendText(path, before + line).mapErr(e -> KnownHosts(path, e.message))
 
 // Where the last `/` of `path` is, or -1.
 private lastSlash(path: string) -> int
   var i = path.byteLength - 1
-  while i >= 0 && path.byteAt(i) != byte(int('/'))
+  while i >= 0 and path.byteAt(i) != byte(int('/'))
     i -= 1
   i

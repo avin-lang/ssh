@@ -72,31 +72,31 @@ class Exec private (
   private val buffer = Array.fill(ChunkSize, byte(0))
 
   // Whether the command can still be used: neither it nor its session closed.
-  isOpen -> bool = !closed && link.isOpen
+  isOpen -> bool = not closed and link.isOpen
 
   // The next piece of output, waiting for one, or `None` once both streams have ended. A command
   // whose standard error was merged or discarded answers only `Stdout`.
   next() -> Result[Option[Chunk], SshError]
     usable()?
     loop
-      if !outDone
+      if not outDone
         val n = raw.readInto(0, buffer)
         if n > 0 then return Ok(Some(Stdout(buffer.slice(0, int(n)))))
         if n == 0
           outDone = true
         elif n != long(eagain)
           return Err(link.failure(int(n), "read the command's output"))
-      if !errDone
+      if not errDone
         val n = raw.readInto(stderrStream, buffer)
         if n > 0 then return Ok(Some(Stderr(buffer.slice(0, int(n)))))
         if n == 0
           errDone = true
         elif n != long(eagain)
           return Err(link.failure(int(n), "read the command's output"))
-      if outDone && errDone then return Ok(None)
+      if outDone and errDone then return Ok(None)
       // Reading one stream reads the socket, and may leave the other's data, or the end, in libssh2's
       // queue rather than on the socket: waiting on the socket then would wait for nothing.
-      if raw.queued(1) == 0 && raw.atEof() == 0
+      if raw.queued(1) == 0 and raw.atEof() == 0
         link.await("read the command's output")?
 
   // Sends all of `bytes` to the command's standard input.
@@ -141,7 +141,7 @@ class Exec private (
       next()? match
         Some(_) -> ()
         None -> break
-    if !channelClosed
+    if not channelClosed
       val closedRc = link.retrying("wait for the command to end", () -> raw.waitClosed())?
       if closedRc < 0 then return Err(link.failure(closedRc, "wait for the command to end"))
       val sent = link.retrying("close the channel", () -> raw.sendClose())?
@@ -158,7 +158,7 @@ class Exec private (
   // server that does not deliver signals is not an error here.
   signal(name: string) -> Result[unit, SshError]
     usable()?
-    if name.isEmpty || name.exists(c -> !('A' <= c <= 'Z' || '0' <= c <= '9'))
+    if name.isEmpty or name.exists(c -> not ('A' <= c <= 'Z' or '0' <= c <= '9'))
       return Err(Invalid(s"no signal is named \"$name\""))
     val rc = link.retrying("signal the command", () -> raw.signal(name, long(name.byteLength)))?
     if rc < 0 then Err(link.failure(rc, "signal the command")) else Ok(())
@@ -171,7 +171,7 @@ class Exec private (
   // command with no terminal, or a size under one column or one row.
   resize(columns: int, rows: int) -> Result[unit, SshError]
     usable()?
-    if !onTerminal then return Err(Invalid("the command has no terminal to resize"))
+    if not onTerminal then return Err(Invalid("the command has no terminal to resize"))
     checkSize(columns, rows)?
     val rc = link.retrying("resize the terminal", () -> raw.requestPtySize(columns, rows, 0, 0))?
     if rc < 0 then Err(link.failure(rc, "resize the terminal")) else Ok(())

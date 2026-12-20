@@ -107,7 +107,7 @@ readmeForward()
         var conn = TcpStream.connect("127.0.0.1", localPort)
         // The forwarder may not be listening yet.
         var tries = 0
-        while conn.isErr && tries < 100
+        while conn.isErr and tries < 100
           sleep(millis(20))
           conn = TcpStream.connect("127.0.0.1", localPort)
           tries += 1
@@ -128,7 +128,7 @@ readmeDeploy()
     local(fs.writeText(s"${t.path}/bad.sh", "#!/bin/sh\nexit 3\n"))
     assertEq(made(deploy(s, s"${t.path}/ok.sh", s"${t.path}/run-ok")), 0)
     assertEq(made(deploy(s, s"${t.path}/bad.sh", s"${t.path}/run-bad")), 1)
-    assert(!fs.exists(s"${t.path}/run-ok"))
+    assert(not fs.exists(s"${t.path}/run-ok"))
 
 @test("the README's first example: uname on a host, logged in with the agent")
 readmeUname()

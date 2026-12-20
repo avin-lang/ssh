@@ -42,7 +42,7 @@ wrongPassphrase()
     failure(s.authKey(user, s"$dir/locked", Some("open sesame"))) match
       KeyFile(path, _) -> assertEq(path, s"$dir/locked")
       e -> fail(s"expected KeyFile, got ${e.message}")
-    assert(!s.isAuthenticated)
+    assert(not s.isAuthenticated)
     // The session goes on: the right one then logs in.
     made(s.authKey(user, s"$dir/locked", Some("sesame")))
 
@@ -71,7 +71,7 @@ strangerKey()
         assert(offered.contains("publickey"))
         assert(offered.contains("password"))
       e -> fail(s"expected AuthFailed, got ${e.message}")
-    assert(!s.isAuthenticated)
+    assert(not s.isAuthenticated)
     // Refused once, the session still takes the right key.
     made(s.authKey(user, s"$dir/client"))
 
@@ -84,8 +84,8 @@ wrongPassword()
     assert(e is AuthFailed("password", _))
     assert(e.message.contains("password"))
     assert(e.message.contains("publickey"))
-    assert(!e.message.contains("not the password"))
-    assert(!e.safeToRetry)
+    assert(not e.message.contains("not the password"))
+    assert(not e.safeToRetry)
 
 @test("the agent logs in with the key it holds")
 agent()

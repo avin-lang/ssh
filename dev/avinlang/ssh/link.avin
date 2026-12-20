@@ -35,7 +35,7 @@ private class Link(
   var offered: Option[(string, Vector[string])] = None
 
   // Whether the session can be used: open, and no operation of it stopped part-way.
-  isOpen -> bool = !closed && !interrupted && !waiting
+  isOpen -> bool = not closed and not interrupted and not waiting
 
   // `Ok` where the session can be used, checking first that it belongs to the code running.
   usable() -> Result[unit, SshError]
@@ -74,7 +74,7 @@ private class Link(
     if closed then return
     closed = true
     _ = raw.close()
-    if !holdsSocket then _ = closeRaw(socket.fd)
+    if not holdsSocket then _ = closeRaw(socket.fd)
 
   // Closes every remote file, SFTP subsystem and command still open, says goodbye to the server unless
   // the session was interrupted, and gives the session back. What could not be closed the protocol's
@@ -89,13 +89,13 @@ private class Link(
     val open = channels.toArray()
     channels.clear()
     for ch in open do retire(ch)
-    if !interrupted && holdsSocket
+    if not interrupted and holdsSocket
       _ = within(
         "disconnect",
         options.closeTimeout,
         () -> raw.disconnect(disconnectByApplication, "closed by the client", "")
       )
-    if files.nonEmpty || closing.nonEmpty
+    if files.nonEmpty or closing.nonEmpty
       cutConnection()
       for f in files.toArray()
         _ = f.closeHandle()
@@ -110,7 +110,7 @@ private class Link(
   // Shuts the connection down and makes the session blocking, so that every libssh2 call made after
   // fails at once with the socket's error, freeing what it would have freed on success.
   cutConnection()
-    if cut || !holdsSocket then return
+    if cut or not holdsSocket then return
     cut = true
     _ = shutdownRaw(socket.fd, shutBoth)
     raw.setBlocking(1)
@@ -130,7 +130,7 @@ private class Link(
   // Closes the SFTP subsystem `s` the protocol's way, where the session can still talk and no file is
   // left open: libssh2 frees it then. One left open is freed with the session.
   endSftp(s: RawSftp)
-    if interrupted || waiting || files.nonEmpty then return
+    if interrupted or waiting or files.nonEmpty then return
     val rc = within("close SFTP", options.closeTimeout, () -> s.shutdown())
     if rc.isOk
       sftps.filterInPlace(x -> x !== s)
@@ -152,7 +152,7 @@ private class Link(
   // options' `closeTimeout`: `Ok` with what the close answered once libssh2 has freed it. A file whose
   // close was cut off stays listed, for the session's close to free.
   closeFile(f: RawSftpFile) -> Result[int, SshError]
-    if interrupted || waiting then return Err(Interrupted)
+    if interrupted or waiting then return Err(Interrupted)
     val rc = within("close a remote file", options.closeTimeout, () -> f.closeHandle())?
     files.filterInPlace(x -> x !== f)
     _ = f.close()
@@ -195,10 +195,10 @@ private class Link(
   retire(ch: RawChannel)
     val isTunnel = tunnels.exists(t -> t === ch)
     if isTunnel then tunnels.filterInPlace(t -> t !== ch)
-    if !interrupted && !waiting
-      if !isTunnel && ch.atEof() == 0
+    if not interrupted and not waiting
+      if not isTunnel and ch.atEof() == 0
         _ = within("signal the command", options.closeTimeout, () -> ch.signal("TERM", 4))
-      if !interrupted && !closeSent(ch) then return
+      if not interrupted and not closeSent(ch) then return
     _ = ch.close()
 
   // Sends `ch` the protocol's close, waiting while libssh2 is still writing it, at most the options'
@@ -218,7 +218,7 @@ private class Link(
 
   // Gives back the channels on `closing` whose server's close has arrived.
   sweep()
-    if closing.isEmpty || interrupted || waiting then return
+    if closing.isEmpty or interrupted or waiting then return
     for ch in closing.toArray()
       if ch.sendClose() != eagain
         closing.filterInPlace(c -> c !== ch)
@@ -279,16 +279,16 @@ private class Link(
     loop
       var limit = Duration(0)
       deadline.foreach(at -> limit = at - monotonic())
-      if deadline.isDefined && limit.micros <= 0
+      if deadline.isDefined and limit.micros <= 0
         interrupted = true
         return Err(TimedOut(operation))
-      if options.keepalive.isDefined && holdsSocket
+      if options.keepalive.isDefined and holdsSocket
         val (rc, next) = raw.keepaliveSend()
-        if rc < 0 && rc != eagain
+        if rc < 0 and rc != eagain
           interrupted = true
           return Err(failure(rc, operation))
         val due = Duration(long(if next < 1 then 1 else next) * 1000000)
-        if limit.micros <= 0 || due < limit then limit = due
+        if limit.micros <= 0 or due < limit then limit = due
       waiting = true
       val ready = socket.wait(raw.blockDirections(), limit)
       waiting = false
@@ -297,7 +297,7 @@ private class Link(
   // Waits, with no limit, until `local` can be read where `read` says, or written where `write` says,
   // or the session's socket is ready as libssh2 last asked where `host` says: a relay's wait.
   awaitWith(operation: string, local: ByteStream, read: bool, write: bool, host: bool) -> Result[unit, SshError]
-    val toHost = if !host then 0 elif raw.blockDirections() & blockOutbound != 0 then 2 else 1
+    val toHost = if not host then 0 elif raw.blockDirections() & blockOutbound != 0 then 2 else 1
     waiting = true
     socket.waitWith(local, read, write, toHost)
     waiting = false
@@ -311,20 +311,20 @@ private class Link(
 
   // The error a refused login answers.
   authFailure(code: int, method: string, keyPath: string) -> SshError
-    if code == authenticationFailed || code == publickeyUnverified
+    if code == authenticationFailed or code == publickeyUnverified
       return AuthFailed(method, offered.map((_, m) -> m).getOrElse([]))
-    if code == fileError || code == keyfileAuthFailed
+    if code == fileError or code == keyfileAuthFailed
       val (_, words) = raw.lastError(0)
       return KeyFile(keyPath, words.getOrElse("it cannot be read"))
     failure(code, s"log in with $method")
 
 // The error libssh2's `code` stands for, with `reason` its words.
 private errorOf(code: int, reason: string) -> SshError
-  if code == timeoutError || code == socketTimeout then return TimedOut(reason)
-  if code == socketDisconnect || code == socketSend || code == socketRecv || code == socketNone || code == badSocket
+  if code == timeoutError or code == socketTimeout then return TimedOut(reason)
+  if code == socketDisconnect or code == socketSend or code == socketRecv or code == socketNone or code == badSocket
     return Disconnected(reason)
-  if code == bannerRecv || code == bannerSend || code == kexFailure || code == keyExchangeFailure
+  if code == bannerRecv or code == bannerSend or code == kexFailure or code == keyExchangeFailure
     return Handshake(reason)
-  if code == channelFailure || code == channelRequestDenied || code == requestDenied
+  if code == channelFailure or code == channelRequestDenied or code == requestDenied
     return ChannelRefused(reason)
   Failed(code, reason)

@@ -185,7 +185,7 @@ object SshConfig
   load() -> Result[SshConfig, SshError]
     val home = process.homeDir().getOrElse(".")
     val file = s"$home/.ssh/config"
-    if !fs.exists(file) then return Ok(SshConfig([], file))
+    if not fs.exists(file) then return Ok(SshConfig([], file))
     read(file)
 
   // The configuration in the file `file`. `Config` where it cannot be read, or a line of it, or of a
@@ -233,31 +233,31 @@ private tokens(line: string, file: string, n: int) -> Result[Vector[string], Ssh
   val out = Buffer[string]()
   var i = 0
   loop
-    while i < cs.length && isBlank(cs(i))
+    while i < cs.length and isBlank(cs(i))
       i += 1
     if i >= cs.length then break
     // The `=` between the keyword and its first argument.
-    if out.length == 1 && cs(i) == '='
+    if out.length == 1 and cs(i) == '='
       i += 1
       continue
     if cs(i) == '#' then break
     val word = Buffer[char]()
     if cs(i) == '"'
       i += 1
-      while i < cs.length && cs(i) != '"'
+      while i < cs.length and cs(i) != '"'
         word.addOne(cs(i))
         i += 1
       if i >= cs.length then return Err(Config(file, n, "a quoted argument has no closing quote"))
       i += 1
     else
       // The keyword ends at a `=` as well as at a blank.
-      while i < cs.length && !isBlank(cs(i)) && !(out.isEmpty && cs(i) == '=')
+      while i < cs.length and not isBlank(cs(i)) and not (out.isEmpty and cs(i) == '=')
         word.addOne(cs(i))
         i += 1
     out.addOne(word.mkString(""))
   Ok(out.toVector)
 
-private isBlank(c: char) -> bool = c == ' ' || c == '\t' || c == '\r'
+private isBlank(c: char) -> bool = c == ' ' or c == '\t' or c == '\r'
 
 // `Ok` where the keyword's arguments are ones the package can use.
 private checked(keyword: string, args: Vector[string], file: string, n: int) -> Result[unit, SshError]
@@ -265,21 +265,21 @@ private checked(keyword: string, args: Vector[string], file: string, n: int) -> 
     "hostname", "user", "port", "identityfile", "proxyjump", "stricthostkeychecking", "userknownhostsfile",
     "connecttimeout", "serveraliveinterval", "identitiesonly"
   ]
-  if !used.contains(keyword) then return Ok(())
+  if not used.contains(keyword) then return Ok(())
   if args.isEmpty then return Err(Config(file, n, s"${args.length} arguments to $keyword: it needs one"))
   if keyword == "port"
     args(0).toIntOption() match
       Some(p) if 1 <= p <= 65535 -> ()
       _ -> return Err(Config(file, n, s"Port ${args(0)} is not a TCP port"))
-  if keyword == "connecttimeout" || keyword == "serveraliveinterval"
+  if keyword == "connecttimeout" or keyword == "serveraliveinterval"
     args(0).toIntOption() match
       Some(s) if s >= 0 -> ()
       _ -> return Err(Config(file, n, s"$keyword ${args(0)} is not a number of seconds"))
   if keyword == "stricthostkeychecking"
     val v = args(0).toLower
-    if !["yes", "no", "ask", "accept-new", "off"].contains(v)
+    if not ["yes", "no", "ask", "accept-new", "off"].contains(v)
       return Err(Config(file, n, s"StrictHostKeyChecking ${args(0)} is not yes, no, ask, accept-new or off"))
-  if keyword == "identitiesonly" && !["yes", "no"].contains(args(0).toLower)
+  if keyword == "identitiesonly" and not ["yes", "no"].contains(args(0).toLower)
     return Err(Config(file, n, s"IdentitiesOnly ${args(0)} is not yes or no"))
   Ok(())
 
@@ -294,7 +294,7 @@ private criteria(args: Vector[string], file: string, n: int) -> Result[Vector[Cr
       if args.length != 1 then return Err(Config(file, n, "Match all takes no other criterion"))
       out.addOne(AllHosts)
       i += 1
-    elif word == "host" || word == "user"
+    elif word == "host" or word == "user"
       if i + 1 >= args.length then return Err(Config(file, n, s"Match $word needs patterns"))
       val patterns = args(i + 1).split(',').filter(p -> p.nonEmpty)
       out.addOne(if word == "host" then HostIn(patterns.map(p -> p.toLower)) else UserIn(patterns))
@@ -324,17 +324,17 @@ private class Resolving(val alias: string, val localUser: string)
     // A keyword the package does not use may have no arguments; one it uses was checked to have one.
     if args.isEmpty then return
     val v = args(0)
-    if keyword == "hostname" && hostName.isEmpty then hostName = Some(v)
-    elif keyword == "user" && user.isEmpty then user = Some(v)
-    elif keyword == "port" && port.isEmpty then port = Some(v.toInt())
+    if keyword == "hostname" and hostName.isEmpty then hostName = Some(v)
+    elif keyword == "user" and user.isEmpty then user = Some(v)
+    elif keyword == "port" and port.isEmpty then port = Some(v.toInt())
     elif keyword == "identityfile"
-      if !identityFiles.contains(v) then identityFiles.addOne(v)
-    elif keyword == "proxyjump" && proxyJump.isEmpty then proxyJump = Some(v)
-    elif keyword == "stricthostkeychecking" && strict.isEmpty then strict = Some(v.toLower)
-    elif keyword == "userknownhostsfile" && knownHosts.isEmpty then knownHosts = Some(v)
-    elif keyword == "connecttimeout" && connectTimeout.isEmpty then connectTimeout = Some(v.toInt())
-    elif keyword == "serveraliveinterval" && aliveInterval.isEmpty then aliveInterval = Some(v.toInt())
-    elif keyword == "identitiesonly" && identitiesOnly.isEmpty then identitiesOnly = Some(v.toLower == "yes")
+      if not identityFiles.contains(v) then identityFiles.addOne(v)
+    elif keyword == "proxyjump" and proxyJump.isEmpty then proxyJump = Some(v)
+    elif keyword == "stricthostkeychecking" and strict.isEmpty then strict = Some(v.toLower)
+    elif keyword == "userknownhostsfile" and knownHosts.isEmpty then knownHosts = Some(v)
+    elif keyword == "connecttimeout" and connectTimeout.isEmpty then connectTimeout = Some(v.toInt())
+    elif keyword == "serveraliveinterval" and aliveInterval.isEmpty then aliveInterval = Some(v.toInt())
+    elif keyword == "identitiesonly" and identitiesOnly.isEmpty then identitiesOnly = Some(v.toLower == "yes")
 
   // What was set, the defaults filled in and the paths expanded.
   finished(file: string) -> Result[HostConfig, SshError]
@@ -348,7 +348,7 @@ private class Resolving(val alias: string, val localUser: string)
     val known = knownHosts match
       Some(k) -> Some(expand(k)?)
       None -> None
-    val keys = strict.map(s -> if s == "yes" || s == "ask" then Strict else AcceptNew)
+    val keys = strict.map(s -> if s == "yes" or s == "ask" then Strict else AcceptNew)
     Ok(
       HostConfig(
         alias,
@@ -370,8 +370,8 @@ private applyEntries(entries: Vector[Entry], active: bool, r: Resolving)
   var on = active
   for e in entries
     e match
-      HostBlock(patterns) -> on = active && fits(patterns, r.alias.toLower)
-      MatchBlock(cs) -> on = active && cs.forall(c -> holds(c, r))
+      HostBlock(patterns) -> on = active and fits(patterns, r.alias.toLower)
+      MatchBlock(cs) -> on = active and cs.forall(c -> holds(c, r))
       Included(inner) -> applyEntries(inner, on, r)
       Setting(keyword, args, _, _) -> if on then r.set(keyword, args)
 
@@ -398,10 +398,10 @@ private wildcard(pattern: Vector[char], text: Vector[char]) -> bool
   var star = -1
   var mark = 0
   while t < text.length
-    if p < pattern.length && (pattern(p) == '?' || pattern(p) == text(t))
+    if p < pattern.length and (pattern(p) == '?' or pattern(p) == text(t))
       p += 1
       t += 1
-    elif p < pattern.length && pattern(p) == '*'
+    elif p < pattern.length and pattern(p) == '*'
       star = p
       mark = t
       p += 1
@@ -411,13 +411,13 @@ private wildcard(pattern: Vector[char], text: Vector[char]) -> bool
       t = mark
     else
       return false
-  while p < pattern.length && pattern(p) == '*'
+  while p < pattern.length and pattern(p) == '*'
     p += 1
   p == pattern.length
 
 // `p` with a leading `~` read as the home directory.
 private homeExpanded(p: string) -> string
-  if p != "~" && !p.startsWith("~/") then return p
+  if p != "~" and not p.startsWith("~/") then return p
   process.homeDir() match
     Some(home) -> home + p.drop(1)
     None -> p
@@ -439,7 +439,7 @@ private percentPath(
     port: int,
     file: string
 ) -> Result[string, SshError]
-  if !p.contains("%") then return Ok(p)
+  if not p.contains("%") then return Ok(p)
   val cs = p.chars
   val out = Buffer[string]()
   var i = 0
@@ -501,13 +501,13 @@ private jumpTarget(spec: string, file: string) -> Result[(Option[string], string
 // The SSH configuration's login for a session made by it: the agent, then the identity files.
 private login(session: Session, h: HostConfig) -> Result[unit, SshError]
   var last: Option[SshError] = None
-  if !h.identitiesOnly && process.env("SSH_AUTH_SOCK").isDefined
+  if not h.identitiesOnly and process.env("SSH_AUTH_SOCK").isDefined
     session.authAgent(h.user) match
       Ok(_) -> return Ok(())
       Err(e) -> last = Some(e)
   val files = if h.identityFiles.nonEmpty then h.identityFiles else defaultIdentities()
   for f in files
-    if !session.isOpen then break
+    if not session.isOpen then break
     if fs.exists(f)
       session.authKey(h.user, f) match
         Ok(_) -> return Ok(())
