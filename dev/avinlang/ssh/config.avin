@@ -268,11 +268,11 @@ private checked(keyword: string, args: Vector[string], file: string, n: int) -> 
   if not used.contains(keyword) then return Ok(())
   if args.isEmpty then return Err(Config(file, n, s"${args.length} arguments to $keyword: it needs one"))
   if keyword == "port"
-    args(0).toIntOption() match
+    args(0).toIntOption match
       Some(p) if 1 <= p <= 65535 -> ()
       _ -> return Err(Config(file, n, s"Port ${args(0)} is not a TCP port"))
   if keyword == "connecttimeout" or keyword == "serveraliveinterval"
-    args(0).toIntOption() match
+    args(0).toIntOption match
       Some(s) if s >= 0 -> ()
       _ -> return Err(Config(file, n, s"$keyword ${args(0)} is not a number of seconds"))
   if keyword == "stricthostkeychecking"
@@ -326,14 +326,14 @@ private class Resolving(val alias: string, val localUser: string)
     val v = args(0)
     if keyword == "hostname" and hostName.isEmpty then hostName = Some(v)
     elif keyword == "user" and user.isEmpty then user = Some(v)
-    elif keyword == "port" and port.isEmpty then port = Some(v.toInt())
+    elif keyword == "port" and port.isEmpty then port = Some(v.toInt)
     elif keyword == "identityfile"
       if not identityFiles.contains(v) then identityFiles.addOne(v)
     elif keyword == "proxyjump" and proxyJump.isEmpty then proxyJump = Some(v)
     elif keyword == "stricthostkeychecking" and strict.isEmpty then strict = Some(v.toLower)
     elif keyword == "userknownhostsfile" and knownHosts.isEmpty then knownHosts = Some(v)
-    elif keyword == "connecttimeout" and connectTimeout.isEmpty then connectTimeout = Some(v.toInt())
-    elif keyword == "serveraliveinterval" and aliveInterval.isEmpty then aliveInterval = Some(v.toInt())
+    elif keyword == "connecttimeout" and connectTimeout.isEmpty then connectTimeout = Some(v.toInt)
+    elif keyword == "serveraliveinterval" and aliveInterval.isEmpty then aliveInterval = Some(v.toInt)
     elif keyword == "identitiesonly" and identitiesOnly.isEmpty then identitiesOnly = Some(v.toLower == "yes")
 
   // What was set, the defaults filled in and the paths expanded.
@@ -492,7 +492,7 @@ private jumpTarget(spec: string, file: string) -> Result[(Option[string], string
       portText = Some(rest.slice(colon + 1, rest.byteLength))
   if host.isEmpty then return Err(Config(file, 0, s"ProxyJump $spec names no host"))
   val port = portText match
-    Some(t) -> t.toIntOption() match
+    Some(t) -> t.toIntOption match
       Some(p) if 1 <= p <= 65535 -> Some(p)
       _ -> return Err(Config(file, 0, s"ProxyJump $spec has no TCP port $t"))
     None -> None

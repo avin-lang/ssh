@@ -11,7 +11,7 @@ import dev.avinlang.ssh.{Options, Session, SshError, Strict}
 // is not set.
 server() -> Option[(string, int, string)] = process.env("SSH_TEST_DIR") match
   Some(dir) ->
-    val port = process.env("SSH_TEST_PORT").flatMap(p -> p.toIntOption()).getOrElse(22220)
+    val port = process.env("SSH_TEST_PORT").flatMap(p -> p.toIntOption).getOrElse(22220)
     val user = process.env("SSH_TEST_USER").getOrElse("")
     Some((dir, port, user))
   None ->
