@@ -9,7 +9,7 @@ thread on the runtime's poller instead, so hundreds of sessions run at once on l
 each, without holding a worker apiece. Every wait is a cancellation point, so a `withTimeout` or
 `withDeadline` around the work bounds it.
 
-Needs Avin 0.0.32 or later.
+Needs Avin 0.0.82 or later.
 
 ## Installing libssh2
 
@@ -24,7 +24,7 @@ Name it in your package's `avin.hocon`:
 
 ```hocon
 dependencies {
-  ssh { git = "github.com/avin-lang/ssh", version = "0.0.5" }
+  ssh { git = "github.com/avin-lang/ssh", version = "0.0.6" }
 }
 ```
 
