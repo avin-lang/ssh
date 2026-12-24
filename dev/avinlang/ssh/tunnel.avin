@@ -9,6 +9,12 @@ import avin.net.ByteStream
 // How much one read of a tunnel takes at most.
 private val TunnelChunk = 32768
 
+// A call of the relay's that can leave part of a packet to go out.
+private data RelayStep
+  Reading
+  Writing
+  Ending
+
 // A connection the server made to a host and port as it sees them, by `Session.tunnel`, as `ssh -L`
 // and `ssh -J` make theirs: what is written to the tunnel reaches that host, and what the host sends
 // is read from it. It is an `io.Reader` and an `io.ByteWriter`, so it streams through anything that
@@ -27,7 +33,7 @@ class Tunnel private (
   private var closed = false
   private var ended = false
   private var writeClosed = false
-  private val buffer = Array.fill(TunnelChunk, byte(0))
+  private val duplex = Duplex(link, raw, true, TunnelEnded)
 
   // Whether the tunnel can still be used: neither it nor its session closed.
   isOpen -> bool = not closed and link.isOpen
@@ -37,8 +43,9 @@ class Tunnel private (
   receive(max: int = TunnelChunk) -> Result[Array[byte], SshError]
     usable()?
     if max < 1 then return Err(Invalid(s"a read of $max bytes"))
+    if duplex.holds then return Ok(duplex.nextBytes(max))
     if ended then return Ok(Array.empty[byte]())
-    val into = if max >= TunnelChunk then buffer else Array.fill(max, byte(0))
+    val into = if max >= TunnelChunk then duplex.buffer else Array.fill(max, byte(0))
     loop
       val n = raw.readInto(0, into)
       if n > 0 then return Ok(into.slice(0, int(n)))
@@ -46,25 +53,23 @@ class Tunnel private (
         ended = true
         return Ok(Array.empty[byte]())
       if n != long(eagain) then return Err(link.failure(int(n), "read from the tunnel"))
-      // Bytes read off the socket for this channel by another's read wait in libssh2's queue.
-      if raw.queued(0) == 0 and raw.atEof() == 0
+      // Bytes read off the socket for this channel by another's read wait in libssh2's queue. A read that
+      // stopped with its word to the server half sent waits for the socket to take the rest.
+      if link.sending or (raw.queued(0) == 0 and raw.atEof() == 0)
         link.await("read from the tunnel")?
 
   // Up to `max` bytes, as `receive`, for an `io.Reader`.
   override read(max: int) -> Result[Array[byte], IoError] =
     receive(max).mapErr(e -> asIoError(e, "read from"))
 
-  // Sends all of `bytes` to the host.
+  // Sends all of `bytes` to the host. While it waits for the host to read, it reads what the host sends
+  // and keeps it for `receive`, up to 16 MiB, as a command's `stdin` does. `TunnelEnded` where the host
+  // closed its connection with bytes still to be sent and the server has no room for them; what the host
+  // had sent is still there to `receive`, and the session goes on.
   send(bytes: Array[byte]) -> Result[unit, SshError]
     usable()?
     if writeClosed then return Err(Invalid("the tunnel's writing side is closed"))
-    var at = 0
-    while at < bytes.length
-      val piece = if at == 0 then bytes else bytes.slice(at, bytes.length)
-      val n = link.retryingCount("write to the tunnel", () -> raw.writeFrom(0, piece))?
-      if n < 0 then return Err(link.failure(int(n), "write to the tunnel"))
-      at += int(n)
-    Ok(())
+    duplex.send(bytes, "write to the tunnel", None, () -> usable())
 
   // Sends all of `bytes`, as `send`, for an `io.ByteWriter`.
   override write(bytes: Array[byte]) -> Result[unit, IoError] =
@@ -90,8 +95,13 @@ class Tunnel private (
   // read holds the other back rather than filling memory. The relay waits on the session's socket and
   // `local` together, parking only its thread; it is a cancellation point, and a cancellation leaves
   // the session `Interrupted`. A failure of `local` is `Local`.
+  //
+  // A host that closes its connection while `local` still sends takes nothing more: the relay passes on
+  // all the host sent and its end, then returns once the server has no more room for what `local` sends,
+  // with bytes of it perhaps unsent, and closing `local` tells it so as the host's own close would.
   relay(local: ByteStream) -> Result[(long, long), SshError]
     usable()?
+    val buffer = duplex.buffer
     var up: long = 0
     var down: long = 0
     // A piece read from `local`, and how much of it the tunnel has taken.
@@ -102,10 +112,20 @@ class Tunnel private (
     var localAt = 0
     var localEnded = false
     var localShut = false
+    // Which call left part of a packet still to go out, if one did: it alone is made again until the
+    // packet has gone, since libssh2 can send nothing else before.
+    var unfinished: Option[RelayStep] = None
     loop
       var progress = false
-      // From the host to `local`.
-      if localAt == toLocal.length and not ended
+      // From the host to `local`, what a `send` read first.
+      if localAt == toLocal.length and duplex.holds
+        toLocal = duplex.nextBytes(TunnelChunk)
+        localAt = 0
+        progress = true
+      elif (localAt == toLocal.length
+          and not ended
+          and (unfinished is None or unfinished is Some(Reading)))
+        unfinished = None
         val n = raw.readInto(0, buffer)
         if n > 0
           toLocal = buffer.slice(0, int(n))
@@ -116,12 +136,14 @@ class Tunnel private (
           progress = true
         elif n != long(eagain)
           return Err(link.failure(int(n), "read from the tunnel"))
+        elif link.sending
+          unfinished = Some(Reading)
       if localAt < toLocal.length and local.writable()
         val sent = local.writeSome(toLocal.slice(localAt, toLocal.length)).mapErr(e -> Local(e))?
         localAt += sent
         down += long(sent)
         progress = true
-      if ended and localAt == toLocal.length and not localShut
+      if ended and localAt == toLocal.length and not duplex.holds and not localShut
         local.shutdownOutput().mapErr(e -> Local(e))?
         localShut = true
         progress = true
@@ -135,34 +157,54 @@ class Tunnel private (
           hostAt = 0
         progress = true
       var hostBlocked = false
-      if hostAt < toHost.length
+      if hostAt < toHost.length and (unfinished is None or unfinished is Some(Writing))
+        unfinished = None
         val n =
           raw.writeFrom(0, if hostAt == 0 then toHost else toHost.slice(hostAt, toHost.length))
         if n > 0
           hostAt += int(n)
           up += n
           progress = true
-        elif n == long(eagain)
-          hostBlocked = true
-        elif n < 0
+        elif n < 0 and n != long(eagain)
           return Err(link.failure(int(n), "write to the tunnel"))
-      if localEnded and hostAt == toHost.length and not writeClosed
+        elif link.sending
+          unfinished = Some(Writing)
+        else
+          // The server has no room. Everything on the socket has been read, and `waitClosed` may read
+          // more, so the room is looked at again after it.
+          val rc = raw.waitClosed()
+          if rc == 0
+            if localShut then return Ok((up, down))
+          elif rc != eagain and rc != invalidState
+            return Err(link.failure(rc, "write to the tunnel"))
+          elif raw.room() != 0
+            progress = true
+          else
+            hostBlocked = true
+      if (localEnded
+          and hostAt == toHost.length
+          and not writeClosed
+          and (unfinished is None or unfinished is Some(Ending)))
+        unfinished = None
         val rc = raw.sendEof()
         if rc == 0
           writeClosed = true
           progress = true
-        elif rc == eagain
-          hostBlocked = true
-        else
+        elif rc != eagain
           return Err(link.failure(rc, "end the tunnel's input"))
+        elif link.sending
+          unfinished = Some(Ending)
+        else
+          hostBlocked = true
       if localShut and writeClosed then return Ok((up, down))
       if not progress
         // Bytes for the tunnel already read off the socket wait in libssh2's queue.
-        val queued = localAt == toLocal.length
-          and not ended
-          and (raw.queued(0) != 0 or raw.atEof() != 0)
+        val queued = unfinished.isEmpty and localAt == toLocal.length and not ended and
+          (raw.queued(0) != 0 or raw.atEof() != 0)
         if not queued
-          val wantsHost = hostBlocked or (localAt == toLocal.length and not ended)
+          val wantsHost = unfinished.isDefined
+            or hostBlocked
+            or (localAt == toLocal.length and not ended)
           val wantsRead = hostAt == toHost.length and not localEnded
           val wantsWrite = localAt < toLocal.length
           link.awaitWith("relay the tunnel", local, wantsRead, wantsWrite, wantsHost)?

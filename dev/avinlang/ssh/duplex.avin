@@ -1,0 +1,122 @@
+module dev.avinlang.ssh
+
+// Writing to a channel whose other end may be writing too. The server takes at most a window of bytes
+// on a channel and opens it again as they are read, so a write may have to wait for the other end, and
+// the other end may be waiting for this one to read what it has sent: the write reads meanwhile.
+import avin.Deque
+
+// How much one read of a channel takes at most.
+private val ChunkSize = 32768
+
+// How much one write offers libssh2, which sends no more than this in a packet.
+private val WriteChunk = 32768
+
+// How much a write keeps of what arrives while it waits, 16 MiB.
+private val HeldLimit = 16777216
+
+// The two directions of the channel `raw`, a command's or a tunnel's. `single` says that everything read
+// comes as one stream, a command's standard error merged into its output or dropped; `ended` is the
+// error for a write the other end closed the channel on.
+private class Duplex(
+    private val link: Link,
+    private val raw: RawChannel,
+    private val single: bool,
+    private val ended: SshError,
+)
+  val buffer = Array.fill(ChunkSize, byte(0))
+  // What arrived while a write waited, not read by the caller yet, and how many bytes it is.
+  private val held = Deque[Chunk]()
+  private var heldBytes = 0
+
+  // Whether something a write read is still to be given out.
+  holds -> bool = held.nonEmpty
+
+  // The oldest piece a write read, taken off.
+  next() -> Option[Chunk]
+    if held.isEmpty then return None
+    val chunk = held.removeHead()
+    heldBytes -= bytesOf(chunk).length
+    Some(chunk)
+
+  // The first of the held bytes, at most `max` of them, the rest of their piece staying held; empty
+  // where nothing is held.
+  nextBytes(max: int) -> Array[byte]
+    next() match
+      Some(chunk) ->
+        val bytes = bytesOf(chunk)
+        if bytes.length <= max then return bytes
+        held.prepend(Stdout(bytes.slice(max, bytes.length)))
+        heldBytes += bytes.length - max
+        bytes.slice(0, max)
+      None -> Array.empty[byte]()
+
+  // Sends all of `bytes`. While the server has no room for more, what arrives is read: given to `hand`
+  // where there is one, all that was held first, and held where there is none, up to `HeldLimit`, past
+  // which it is left in the channel, whose window then holds the other end back. `check` says whether
+  // the channel may still be used, asked again after each call of `hand`, which may have closed it.
+  //
+  // Answers `ended` once the server has closed the channel and has no room left on it, which it will
+  // never make then. Every failure but a wait cut off comes between two packets, so the session goes on.
+  send(
+      bytes: Array[byte],
+      operation: string,
+      hand: Option[(Chunk) -> unit],
+      check: () -> Result[unit, SshError],
+  ) -> Result[unit, SshError]
+    var at = 0
+    while at < bytes.length
+      val end = if bytes.length - at > WriteChunk then at + WriteChunk else bytes.length
+      val n = raw.writeFrom(0, if end - at == bytes.length then bytes else bytes.slice(at, end))
+      if n > 0
+        at += int(n)
+      elif n < 0 and n != long(eagain)
+        return Err(link.failure(int(n), operation))
+      elif link.sending
+        // Part of the packet has gone, and the rest must follow before anything else is sent.
+        link.await(operation)?
+      else
+        // The server has no room. The write has read everything off the socket, and `waitClosed` may
+        // read more, so all that could have arrived is looked for, none of it by reading again, before
+        // the socket is waited for.
+        val rc = raw.waitClosed()
+        if rc == 0 then return Err(ended)
+        if rc != eagain and rc != invalidState then return Err(link.failure(rc, operation))
+        if raw.room() == 0
+          if raw.queued(1) != 0 and (hand.isDefined or heldBytes <= HeldLimit - ChunkSize)
+            arrived(operation)?.foreach(chunk -> hold(chunk))
+            hand match
+              Some(f) -> handOver(f, check)?
+              None -> ()
+          else
+            link.await(operation)?
+    Ok(())
+
+  // Gives `f` everything held, oldest first.
+  handOver(f: (Chunk) -> unit, check: () -> Result[unit, SshError]) -> Result[unit, SshError]
+    loop
+      next() match
+        Some(chunk) ->
+          f(chunk)
+          check()?
+        None -> return Ok(())
+
+  private hold(chunk: Chunk)
+    held.append(chunk)
+    heldBytes += bytesOf(chunk).length
+
+  // A piece of what libssh2 has already read off the socket. A read may first tell the server it can
+  // send more, and is made again until that has gone out whole, since no write could follow it.
+  private arrived(operation: string) -> Result[Option[Chunk], SshError]
+    val stream = if single or raw.queued(0) != 0 then 0 else stderrStream
+    loop
+      val n = raw.readInto(stream, buffer)
+      if n > 0
+        val bytes = buffer.slice(0, int(n))
+        return Ok(Some(if stream == 0 then Stdout(bytes) else Stderr(bytes)))
+      if n < 0 and n != long(eagain) then return Err(link.failure(int(n), operation))
+      if n == 0 or not link.sending then return Ok(None)
+      link.await(operation)?
+
+private bytesOf(chunk: Chunk) -> Array[byte] = chunk match
+  Stdout(bytes) -> bytes
+  Stderr(bytes) -> bytes

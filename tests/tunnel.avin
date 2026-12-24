@@ -6,9 +6,13 @@ module tests
 // local connection.
 import avin.io.IoError
 import avin.net.{TcpListener, TcpStream}
-import avin.threads.{Scope, scope, withTimeout}
+import avin.threads.{Atomic, Scope, scope, sleep, withTimeout}
 import avin.time.{millis, monotonic, seconds}
-import dev.avinlang.ssh.{ChannelRefused, Closed, Interrupted, Invalid, NotAuthenticated, Tunnel}
+
+import dev.avinlang.ssh.{
+  ChannelRefused, Closed, Interrupted, Invalid, NotAuthenticated, Options, Pinned, Session, Tunnel,
+  TunnelEnded
+}
 
 // The value of a local network operation the test expects to succeed.
 net[T](r: Result[T, IoError]) -> T = r match
@@ -309,5 +313,212 @@ relayDeadline()
       assert(failure(s.run("true")) is Interrupted)
       _ = conn.close()
       client.join()
+      _ = t.close()
+      assert(s.close().isOk)))
+
+// Runs `body` with the port of a server on 127.0.0.1 that gives each connection to `serve`.
+withServer(sc: Scope, @sendable serve: (TcpStream) -> unit, body: (int) -> unit)
+  val listener = net(TcpListener.bind("127.0.0.1", 0))
+  val port = listener.port()
+  _ = sc.spawn(() ->
+    loop
+      listener.accept() match
+        Ok(conn) -> serve(conn)
+        Err(_) -> break)
+  body(port)
+  sc.cancel()
+
+// Says `bye` and closes, having read nothing.
+dismissing(conn: TcpStream)
+  _ = conn.write("bye".utf8)
+  _ = conn.shutdownOutput()
+  sleep(millis(200))
+  _ = conn.close()
+
+@test("send past what the host reads keeps what it sends back, given out by receive in pieces of any size")
+sendKeeps()
+  if server() is Some((dir, port, user))
+    scope(sc -> withEcho(sc, echo ->
+      val s = loggedIn(dir, port, user)
+      defer _ = s.close()
+      val t = made(s.tunnel("127.0.0.1", echo))
+      defer _ = t.close()
+      val whole = patterned(12582912)
+      made(t.send(whole))
+      made(t.closeWrite())
+      val got = Buffer[byte]()
+      for n in [1, 10, 40000, 100000]
+        val piece = made(t.receive(n))
+        assert(0 < piece.length <= n)
+        got.addAll(piece)
+      loop
+        val piece = made(t.receive())
+        if piece.isEmpty then break
+        got.addAll(piece)
+      assert(joins(got.toArray(), [whole]))))
+
+@test("a relay gives out first what a send before it kept")
+relayAfterSend()
+  if server() is Some((dir, port, user))
+    scope(sc -> withEcho(sc, echo ->
+      val s = loggedIn(dir, port, user)
+      defer _ = s.close()
+      val listener = net(TcpListener.bind("127.0.0.1", 0))
+      val localPort = listener.port()
+      val size = 12582912
+      val client = sc.spawn(() ->
+        val conn = net(TcpStream.connect("127.0.0.1", localPort))
+        _ = conn.write("end".utf8)
+        _ = conn.shutdownOutput()
+        val all = net(conn.readAll())
+        _ = conn.close()
+        joins(all, [patterned(size), "end".utf8]))
+      val conn = net(listener.accept())
+      _ = listener.close()
+      val t = made(s.tunnel("127.0.0.1", echo))
+      made(t.send(patterned(size)))
+      assertEq(made(t.relay(conn)), (long(3), long(size + 3)))
+      assert(client.join())
+      _ = conn.close()
+      _ = t.close()))
+
+@test("a host that closes before it has read is TunnelEnded to a long send, what it sent still there")
+sendToEnded()
+  if server() is Some((dir, port, user))
+    scope(sc -> withServer(sc, dismissing, bye ->
+      val s = loggedIn(dir, port, user)
+      defer _ = s.close()
+      val t = made(s.tunnel("127.0.0.1", bye))
+      val began = monotonic()
+      assert(failure(t.send(patterned(12582912))) is TunnelEnded)
+      assert(monotonic() - began < seconds(5))
+      assertEq(string.fromUtf8Lossy(exactly(t, 3)), "bye")
+      assertEq(made(t.receive()).length, 0)
+      made(t.closeWrite())
+      assert(t.close().isOk)
+      assertEq(made(s.run("echo next")).stdoutText, "next\n")))
+
+@test("a relay to a host that closes before it has read passes on what it sent and returns")
+relayToEnded()
+  if server() is Some((dir, port, user))
+    scope(sc -> withServer(sc, dismissing, bye ->
+      val s = loggedIn(dir, port, user)
+      defer _ = s.close()
+      val listener = net(TcpListener.bind("127.0.0.1", 0))
+      val localPort = listener.port()
+      // A client that writes until it cannot, on one thread, and reads on another.
+      val client = sc.spawn(() ->
+        val conn = net(TcpStream.connect("127.0.0.1", localPort))
+        val (r, w) = conn.split()
+        scope(cs ->
+          val writer = cs.spawn(() ->
+            _ = w.write(patterned(12582912))
+            _ = w.close()
+            ())
+          val got = r.read(100).map(b -> string.fromUtf8Lossy(b)).getOrElse("")
+          writer.join()
+          _ = r.close()
+          got))
+      val conn = net(listener.accept())
+      _ = listener.close()
+      val t = made(s.tunnel("127.0.0.1", bye))
+      val began = monotonic()
+      val (up, down) = made(t.relay(conn))
+      assert(monotonic() - began < seconds(5))
+      assertEq(down, long(3))
+      assert(up < long(12582912))
+      _ = conn.close()
+      assertEq(client.join(), "bye")
+      _ = t.close()
+      assertEq(made(s.run("echo next")).stdoutText, "next\n")))
+
+@test("a relay carries sixteen megabytes each way at once")
+relayBothWays()
+  if server() is Some((dir, port, user))
+    val size = 16777216
+    // Writes everything while it reads everything.
+    val both = (conn: TcpStream) ->
+      val (r, w) = conn.split()
+      val right = scope(cs ->
+        val writer = cs.spawn(() ->
+          _ = w.write(patterned(size))
+          _ = w.close()
+          ())
+        val all = r.readAll().getOrElse(Array.empty[byte]())
+        writer.join()
+        joins(all, [patterned(size)]))
+      _ = r.close()
+      right
+    scope(sc ->
+      val far = net(TcpListener.bind("127.0.0.1", 0))
+      val farPort = far.port()
+      val host = sc.spawn(() -> both(net(far.accept())))
+      val listener = net(TcpListener.bind("127.0.0.1", 0))
+      val localPort = listener.port()
+      val client = sc.spawn(() -> both(net(TcpStream.connect("127.0.0.1", localPort))))
+      val s = loggedIn(dir, port, user)
+      defer _ = s.close()
+      val conn = net(listener.accept())
+      val t = made(s.tunnel("127.0.0.1", farPort))
+      assertEq(made(t.relay(conn)), (long(size), long(size)))
+      _ = conn.close()
+      _ = t.close()
+      assert(client.join())
+      assert(host.join()))
+
+@test("a relay with nothing to carry sends the keepalives the session asks for")
+relayKeepalive()
+  if server() is Some((dir, port, user))
+    scope(sc -> withEcho(sc, echo ->
+      // The session reaches its server through a middle that counts what the client sends.
+      val sent = Atomic[long](0)
+      val middle = net(TcpListener.bind("127.0.0.1", 0))
+      val middlePort = middle.port()
+      _ = sc.spawn(() ->
+        val near = net(middle.accept())
+        val far = net(TcpStream.connect("127.0.0.1", port))
+        val (nearIn, nearOut) = near.split()
+        val (farIn, farOut) = far.split()
+        scope(ms ->
+          _ = ms.spawn(() ->
+            loop
+              nearIn.read(65536) match
+                Ok(b) if b.nonEmpty ->
+                  sent.add(long(b.length))
+                  if farOut.write(b).isErr then break
+                _ -> break
+            _ = farOut.close())
+          loop
+            farIn.read(65536) match
+              Ok(b) if b.nonEmpty -> if nearOut.write(b).isErr then break
+              _ -> break
+          _ = nearOut.close()))
+      val fp = made(connected(dir, port).hostKeyFingerprint())
+      val s = made(Session.connect(
+        "127.0.0.1",
+        middlePort,
+        Options(hostKeys = Pinned(fp), keepalive = Some(seconds(2))),
+      ))
+      made(s.authKey(user, s"$dir/client"))
+      val listener = net(TcpListener.bind("127.0.0.1", 0))
+      val localPort = listener.port()
+      val client = sc.spawn(() ->
+        val conn = net(TcpStream.connect("127.0.0.1", localPort))
+        sleep(seconds(1))
+        val before = sent.load()
+        sleep(seconds(5))
+        val after = sent.load()
+        _ = conn.write("still".utf8)
+        _ = conn.shutdownOutput()
+        val back = string.fromUtf8Lossy(net(conn.readAll()))
+        _ = conn.close()
+        (after - before, back))
+      val conn = net(listener.accept())
+      val t = made(s.tunnel("127.0.0.1", echo))
+      assertEq(made(t.relay(conn)), (long(5), long(5)))
+      val (quiet, back) = client.join()
+      assert(quiet > 0)
+      assertEq(back, "still")
+      _ = conn.close()
       _ = t.close()
       assert(s.close().isOk)))

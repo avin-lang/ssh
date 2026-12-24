@@ -1,0 +1,432 @@
+module tests
+
+// Writing to a command that is not reading: one that ended first, one that prints before it reads, more
+// and less than the two megabytes the server takes unread, on a terminal and not, beside other
+// commands, and with the wait cut off, the connection lost or keepalives falling due meanwhile.
+import avin.threads.{sleep, withTimeout}
+import avin.time.{millis, monotonic, seconds}
+
+import dev.avinlang.ssh.{
+  Chunk, Closed, CommandEnded, Discard, Disconnected, Exec, Exited, Interrupted, Invalid, Merge,
+  Options, Pty, Separate, Session, Signalled, SshError, Stderr, Stdout, TimedOut
+}
+
+// What the server takes on a channel before the command reads any of it.
+private val Window = 2097152
+
+private val Mebibyte = 1048576
+
+// `n` bytes in which byte `i` is `i % 251`, so that one lost, repeated or moved shows.
+patterned(n: int) -> Array[byte] = Array.tabulate(n, i -> byte(i rem 251))
+
+// Whether `got` is what `parts` hold, one after the other, byte for byte.
+joins(got: Array[byte], parts: Vector[Array[byte]]) -> bool
+  var at = 0
+  for p in parts
+    if at + p.length > got.length then return false
+    for i in 0..<p.length
+      if got(at + i) != p(i) then return false
+    at += p.length
+  at == got.length
+
+// Everything `e` prints from now on, standard output and standard error apart, as bytes.
+bytesOf(e: Exec) -> (Array[byte], Array[byte])
+  val out = Buffer[byte]()
+  val err = Buffer[byte]()
+  loop
+    made(e.next()) match
+      Some(Stdout(b)) -> out.addAll(b)
+      Some(Stderr(b)) -> err.addAll(b)
+      None -> break
+  (out.toArray(), err.toArray())
+
+// The standard output `e` prints from now on.
+outputOf(e: Exec) -> Array[byte] =
+  val (out, _) = bytesOf(e)
+  out
+
+// A session made with `options`, logged in with the client key.
+bounded(dir: string, port: int, user: string, options: Options) -> Session
+  val s = made(Session.connect("127.0.0.1", port, options))
+  made(s.authKey(user, s"$dir/client"))
+  s
+
+// The file `name` in the server's directory, holding `content`, put there through `s`.
+remote(s: Session, dir: string, name: string, content: Array[byte]) -> string
+  val file = s"$dir/$name"
+  val e = made(s.exec(s"cat > $file"))
+  defer _ = e.close()
+  made(e.stdin(content))
+  made(e.closeStdin())
+  assert(made(e.wait()).success)
+  file
+
+@test("a command that ends before it has read its input answers CommandEnded, its output and status still there")
+endedBeforeReading()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val e = made(s.exec("echo full >&2; exit 3"))
+    defer _ = e.close()
+    val began = monotonic()
+    assert(failure(e.stdin(patterned(12 * Mebibyte))) is CommandEnded)
+    assert(monotonic() - began < seconds(5))
+    assert(e.isOpen)
+    // Said again, it answers the same.
+    assert(failure(e.stdin("more".utf8)) is CommandEnded)
+    made(e.closeStdin())
+    assertEq(drained(e), ("", "full\n"))
+    assert(made(e.wait()) is Exited(3))
+    assert(s.isOpen)
+    assertEq(made(s.run("echo next")).stdoutText, "next\n")
+
+@test("input the server has room for is sent to a command that has ended, up to the last byte of the room")
+endedWithRoom()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    for size in [1, 65536, Window - 1, Window, Window + 1]
+      val e = made(s.exec("exit 4"))
+      // Once the server has closed the channel it takes nothing off it, so the room is a whole window.
+      sleep(millis(500))
+      val sent = e.stdin(patterned(size))
+      if size <= Window then made(sent) else assert(failure(sent) is CommandEnded)
+      made(e.closeStdin())
+      assert(made(e.wait()) is Exited(4))
+      _ = e.close()
+    assert(made(s.run("true")).success)
+
+@test("a command that reads some of its input and ends answers CommandEnded, and one a signal ends is Signalled")
+endedPartWay()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val some = made(s.exec("head -c 3000000 | wc -c"))
+    assert(failure(some.stdin(patterned(12 * Mebibyte))) is CommandEnded)
+    assertEq(string.fromUtf8Lossy(outputOf(some)).trim, "3000000")
+    assert(made(some.wait()).success)
+    _ = some.close()
+    val killed = made(s.exec("echo dying; kill -KILL $$"))
+    assert(failure(killed.stdin(patterned(12 * Mebibyte))) is CommandEnded)
+    assertEq(drained(killed), ("dying\n", ""))
+    assert(made(killed.wait()) is Signalled("KILL", _))
+    _ = killed.close()
+    // As an `io.ByteWriter` it says the same in its error.
+    val written = made(s.exec("exit 1"))
+    defer _ = written.close()
+    written.write(patterned(12 * Mebibyte)) match
+      Ok(_) -> fail("all was written")
+      Err(e) -> assert(e.message.contains(CommandEnded.message))
+
+@test("a command that stops reading and goes on, or leaves a child behind, does not hold its input up")
+stopsReading()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    for (command, code) in [
+      ("exec <&-; sleep 1; echo after; exit 6", 6),
+      ("sleep 1 & echo after; exit 5", 5),
+    ]
+      val e = made(s.exec(command))
+      // The server drops the input nobody will read, until it closes the channel.
+      e.stdin(patterned(12 * Mebibyte)) match
+        Ok(_) | Err(CommandEnded) -> ()
+        Err(other) -> fail(other.message)
+      assertEq(drained(e), ("after\n", ""))
+      made(e.wait()) match
+        Exited(n) -> assertEq(n, code)
+        other -> fail(s"$other")
+      _ = e.close()
+
+@test("a command that prints before it reads takes its input, its output kept in order, on both sides of the window")
+printsFirst()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    for size in [1000, Window - 1, Window, Window + 1, 5 * Mebibyte]
+      val printed = patterned(size)
+      val file = remote(s, dir, "printed", printed)
+      for given in [1000, Window, Window + 1, 5 * Mebibyte]
+        val input = patterned(given)
+        val e = made(s.exec(s"cat $file; cat; exit 2"))
+        made(e.stdin(input))
+        made(e.closeStdin())
+        val (out, err) = bytesOf(e)
+        assert(joins(out, [printed, input]))
+        assertEq(err.length, 0)
+        assert(made(e.wait()) is Exited(2))
+        _ = e.close()
+
+@test("standard output and standard error printed before the input is read are kept apart, merged or dropped as asked")
+printsBothFirst()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val printed = patterned(3 * Mebibyte)
+    val file = remote(s, dir, "both", printed)
+    val input = patterned(4 * Mebibyte)
+    for mode in [Separate, Merge, Discard]
+      val e = made(s.exec(s"cat $file >&2; cat $file; cat", mode))
+      made(e.stdin(input))
+      made(e.closeStdin())
+      val (out, err) = bytesOf(e)
+      mode match
+        Separate ->
+          assert(joins(err, [printed]))
+          assert(joins(out, [printed, input]))
+        // Two pipes: the server may read the end of one after the start of the other.
+        Merge ->
+          assertEq(out.length, 2 * printed.length + input.length)
+          assertEq(err.length, 0)
+        Discard ->
+          assert(joins(out, [printed, input]))
+          assertEq(err.length, 0)
+      assert(made(e.wait()).success)
+      _ = e.close()
+
+@test("input written in many calls through cat comes back whole, read only afterwards")
+throughCat()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val e = made(s.exec("cat"))
+    defer _ = e.close()
+    val whole = patterned(12 * Mebibyte)
+    var at = 0
+    while at < whole.length
+      val end = if whole.length - at > 100000 then at + 100000 else whole.length
+      assert(e.write(whole.slice(at, end)).isOk)
+      at = end
+    made(e.closeStdin())
+    assert(joins(outputOf(e), [whole]))
+    assert(made(e.wait()).success)
+
+@test("stdin keeps 16 MiB of output at most, then waits as long as the session's timeout; stdinReading gives it out")
+keepsAtMost()
+  if server() is Some((dir, port, user))
+    val s = bounded(dir, port, user, testOptions(dir) with {timeout = Some(seconds(3))})
+    val input = patterned(3 * Mebibyte)
+    // What is kept and what the channel holds are 18 MiB together.
+    val under = made(s.exec(s"head -c ${17 * Mebibyte} /dev/zero; wc -c"))
+    made(under.stdin(input))
+    made(under.closeStdin())
+    val (kept, _) = bytesOf(under)
+    assertEq(string.fromUtf8Lossy(kept.slice(17 * Mebibyte, kept.length)).trim, s"${input.length}")
+    assert(made(under.wait()).success)
+    _ = under.close()
+    val given = made(s.exec(s"head -c ${40 * Mebibyte} /dev/zero; wc -c"))
+    var total: long = 0
+    var tail = ""
+    val count = (c: Chunk) -> c match
+      Stdout(b) ->
+        total += long(b.length)
+        if total > long(40 * Mebibyte)
+          tail = tail + string.fromUtf8Lossy(b.slice(
+            b.length - int(total - long(40 * Mebibyte)),
+            b.length,
+          ))
+      Stderr(_) -> fail("nothing was written to standard error")
+    made(given.stdinReading(input, count))
+    made(given.closeStdin())
+    loop
+      made(given.next()) match
+        Some(c) -> count(c)
+        None -> break
+    assertEq(total, long(40 * Mebibyte) + long(tail.byteLength))
+    assertEq(tail.trim, s"${input.length}")
+    assert(made(given.wait()).success)
+    _ = given.close()
+    val over = made(s.exec(s"head -c ${40 * Mebibyte} /dev/zero; wc -c"))
+    assert(failure(over.stdin(input)) is TimedOut(_))
+    assert(failure(over.next()) is Interrupted)
+    assert(s.close().isOk)
+
+@test("a command that prints without end beside reading its input takes all of it, kept or given out")
+printsWithoutEnd()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val input = patterned(8 * Mebibyte)
+    for reading in [false, true]
+      // The count goes to standard error once the input ends, and the printing is stopped then.
+      val e = made(s.exec("yes & (sleep 1; wc -c) >&2 <&0; kill $!"))
+      if reading
+        made(e.stdinReading(input, _ -> ()))
+      else
+        made(e.stdin(input))
+      made(e.closeStdin())
+      val (_, err) = bytesOf(e)
+      assert(string.fromUtf8Lossy(err).contains(s"${input.length}"))
+      _ = made(e.wait())
+      _ = e.close()
+    assert(made(s.run("true")).success)
+
+@test("what an earlier stdin kept is given out before what stdinReading reads, in order")
+keptThenGiven()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val e = made(s.exec("cat"))
+    defer _ = e.close()
+    val first = patterned(6 * Mebibyte)
+    val second = patterned(9 * Mebibyte)
+    made(e.stdin(first))
+    val got = Buffer[byte]()
+    val take = (c: Chunk) -> c match
+      Stdout(b) -> got.addAll(b)
+      Stderr(_) -> fail("nothing was written to standard error")
+    made(e.stdinReading(second, take))
+    assert(got.nonEmpty)
+    made(e.closeStdin())
+    got.addAll(outputOf(e))
+    assert(joins(got.toArray(), [first, second]))
+
+@test("a command closed, or its input ended, by what stdinReading calls ends the sending, and the session goes on")
+closedWhileGiven()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val e = made(s.exec("cat"))
+    assert(failure(e.stdinReading(patterned(12 * Mebibyte), _ -> _ = e.close())) is Closed)
+    assert(failure(e.next()) is Closed)
+    val f = made(s.exec("cat"))
+    defer _ = f.close()
+    assert(failure(f.stdinReading(
+      patterned(12 * Mebibyte),
+      _ -> made(f.closeStdin()),
+    )) is Invalid(_))
+    assert(made(f.wait()).success)
+    assertEq(made(s.run("echo next")).stdoutText, "next\n")
+
+@test("a command waited for takes no more input, signal or size, and its session goes on")
+afterWait()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val e = made(s.exec("exit 2", pty = Some(Pty())))
+    defer _ = e.close()
+    assert(made(e.wait()) is Exited(2))
+    // The server has let the channel go by then, and drops a client that names it again.
+    sleep(millis(300))
+    made(e.stdin(Array.empty[byte]()))
+    assert(failure(e.stdin("late".utf8)) is CommandEnded)
+    made(e.signal("TERM"))
+    made(e.resize(100, 30))
+    made(e.closeStdin())
+    made(e.closeStdin())
+    assertEq(made(s.run("echo next")).stdoutText, "next\n")
+
+@test("commands on one session at once: one waiting to be read does not mix with, or wait for, the others")
+besideOthers()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val printed = patterned(3 * Mebibyte)
+    val file = remote(s, dir, "beside", printed)
+    val unread = made(s.exec(s"cat $file"))
+    val over = made(s.exec("echo over; exit 9"))
+    val first = made(s.exec(s"cat $file; cat"))
+    val second = made(s.exec(s"cat $file >&2; sleep 0.3; cat"))
+    val a = patterned(5 * Mebibyte)
+    val b = patterned(4 * Mebibyte + 7)
+    made(first.stdin(a))
+    made(second.stdin(b))
+    assert(failure(over.stdin(a)) is CommandEnded)
+    made(first.closeStdin())
+    made(second.closeStdin())
+    val (out2, err2) = bytesOf(second)
+    assert(joins(out2, [b]))
+    assert(joins(err2, [printed]))
+    assert(joins(outputOf(first), [printed, a]))
+    assert(joins(outputOf(unread), [printed]))
+    assertEq(drained(over), ("over\n", ""))
+    assert(made(over.wait()) is Exited(9))
+    for e in [unread, over, first, second]
+      _ = made(e.wait())
+      assert(e.close().isOk)
+
+@test("a stdin cut off by a deadline or the session's timeout leaves the session Interrupted, closing at once")
+cutOff()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    val e = made(s.exec("sleep 20"))
+    val began = monotonic()
+    assertEq(withTimeout(millis(500), _ -> e.stdin(patterned(5 * Mebibyte)).isOk), None)
+    assert(monotonic() - began < seconds(3))
+    assert(failure(e.stdin("x".utf8)) is Interrupted)
+    assert(failure(e.next()) is Interrupted)
+    val t = bounded(dir, port, user, testOptions(dir) with {timeout = Some(millis(500))})
+    val f = made(t.exec("sleep 20"))
+    assert(failure(f.stdin(patterned(5 * Mebibyte))) is TimedOut(_))
+    assert(failure(t.run("true")) is Interrupted)
+    val closing = monotonic()
+    assert(e.close().isOk)
+    assert(s.close().isOk)
+    assert(f.close().isOk)
+    assert(t.close().isOk)
+    assert(monotonic() - closing < seconds(3))
+
+@test("a connection lost while stdin waits is an error at once, not a wait")
+connectionLost()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    // The shell's parent is the server's process for this one connection.
+    val e = made(s.exec("sleep 0.5; kill -KILL $PPID; sleep 5"))
+    val began = monotonic()
+    val lost = failure(e.stdin(patterned(12 * Mebibyte)))
+    assert(lost is Disconnected(_))
+    assert(monotonic() - began < seconds(4))
+    assert(e.next().isErr)
+    assert(e.close().isOk)
+    assert(s.close().isOk)
+
+@test("keepalives go out while stdin waits, for the command or for a server that has stopped reading the socket")
+keptAliveMeanwhile()
+  if server() is Some((dir, port, user))
+    val s = bounded(dir, port, user, testOptions(dir) with {keepalive = Some(seconds(2))})
+    defer _ = s.close()
+    val input = patterned(5 * Mebibyte)
+    val slow = made(s.exec("sleep 5; cat"))
+    made(slow.stdin(input))
+    made(slow.closeStdin())
+    assert(joins(outputOf(slow), [input]))
+    _ = slow.close()
+    // Stopped, the server's process leaves packets half written on the client's side of the socket.
+    val pid = made(s.run("echo $PPID")).stdoutText.trim
+    val other = loggedIn(dir, port, user)
+    defer _ = other.close()
+    val e = made(s.exec("cat"))
+    val stopping = made(other.exec(s"kill -STOP $pid; echo stopped; sleep 5; kill -CONT $pid"))
+    assert(made(stopping.next()) is Some(Stdout(_)))
+    val began = monotonic()
+    made(e.stdin(input))
+    made(e.closeStdin())
+    assert(monotonic() - began > seconds(3))
+    assert(joins(outputOf(e), [input]))
+    _ = e.close()
+    assert(made(stopping.wait()).success)
+
+@test("a terminal takes and gives back more than its window, and one whose command ended answers CommandEnded")
+onTerminal()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val input = patterned(3 * Mebibyte)
+    val e = made(s.exec(s"stty raw -echo; echo ready; head -c ${input.length}", pty = Some(Pty())))
+    _ = upTo(e, "ready")
+    made(e.stdin(input))
+    val (out, _) = bytesOf(e)
+    // The rest of the line `ready` was on may come first.
+    val extra = out.length - input.length
+    assert(0 <= extra <= 2)
+    assert(joins(out.slice(extra, out.length), [input]))
+    assert(made(e.wait()).success)
+    _ = e.close()
+    val ended = made(s.exec("echo bye; exit 7", pty = Some(Pty())))
+    defer _ = ended.close()
+    // Read first: the terminal echoes what is typed, and its queue may have no room for the rest.
+    _ = upTo(ended, "bye")
+    assert(failure(ended.stdin(patterned(12 * Mebibyte))) is CommandEnded)
+    _ = outputOf(ended)
+    assert(made(ended.wait()) is Exited(7))
+    assert(made(s.run("true")).success)

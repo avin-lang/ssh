@@ -8,7 +8,7 @@ import avin.io
 import avin.io.IoError
 import avin.threads.{sleep, withTimeout}
 import avin.time.{millis, monotonic, seconds}
-import dev.avinlang.ssh.{Closed, Interrupted, Invalid, Local, SftpFailed, Session, TimedOut}
+import dev.avinlang.ssh.{Closed, Interrupted, Invalid, Local, Session, Sftp, SftpFailed, TimedOut}
 
 // A reader of `size` bytes, byte `i` being `i % 251`, made as they are asked for.
 class Pattern(private val size: long): io.Reader
@@ -315,3 +315,63 @@ sftpCollected()
     val s = loggedIn(dir, port, user)
     defer _ = s.close()
     assert(made(made(s.sftp()).stat("/")).isDir)
+
+// The server's SFTP process started last, which is that of the subsystem just made.
+sftpServer(other: Session) -> string
+  val pid = made(other.run("pgrep -n -x sftp-server")).stdoutText.trim
+  assert(pid.nonEmpty)
+  pid
+
+@test("a transfer, or a question, whose SFTP server goes away is SftpFailed with status 7, and the session goes on")
+serverGone()
+  if server() is Some((dir, port, user))
+    val t = scratch()
+    defer _ = t.close()
+    val other = loggedIn(dir, port, user)
+    defer _ = other.close()
+    val s = loggedIn(dir, port, user)
+    assert(made(s.run(s"mkfifo ${t.path}/fifo")).success)
+    // Each waits for an answer from a process that is stopped, or stuck on a pipe nothing writes, and
+    // is killed a moment later.
+    val upload = (f: Sftp) -> f.upload(Pattern(long(1) << 30), s"${t.path}/big").map(_ -> ())
+    val stat = (f: Sftp) -> f.stat("/").map(_ -> ())
+    val download = (f: Sftp) -> f.download(s"${t.path}/fifo", Keeper()).map(_ -> ())
+    val mkdir = (f: Sftp) -> f.mkdir(s"${t.path}/made")
+    for ask in [upload, stat, download, mkdir]
+      val sftp = made(s.sftp())
+      val pid = sftpServer(other)
+      val killing = made(other.exec(s"kill -STOP $pid; echo stopped; sleep 0.5; kill -KILL $pid"))
+      assert(made(killing.next()) is Some(_))
+      val began = monotonic()
+      failure(ask(sftp)) match
+        SftpFailed(_, 7, reason) -> assertEq(reason, "connection lost")
+        e -> fail(e.message)
+      // Asked again, it answers the same at once.
+      assert(failure(sftp.stat("/")) is SftpFailed(_, 7, _))
+      local(sftp.close())
+      assert(monotonic() - began < seconds(3))
+      assert(made(killing.wait()).success)
+      _ = killing.close()
+      assertEq(made(s.run("echo next")).stdoutText, "next\n")
+    val again = made(s.sftp())
+    assert(made(again.stat("/")).isDir)
+    val closing = monotonic()
+    local(s.close())
+    assert(monotonic() - closing < seconds(2))
+
+@test("an upload goes on beside commands whose output nobody reads")
+uploadBesideUnread()
+  if server() is Some((dir, port, user))
+    val t = scratch()
+    defer _ = t.close()
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val unread = made(s.exec("head -c 5000000 /dev/zero"))
+    val sftp = made(s.sftp())
+    val size = long(8) << 20
+    assertEq(made(sftp.upload(Pattern(size), s"${t.path}/up")), size)
+    val check = Checker()
+    assertEq(made(sftp.download(s"${t.path}/up", check)), size)
+    assert(not check.wrong)
+    assertEq(outputOf(unread).length, 5000000)
+    assert(made(unread.wait()).success)

@@ -8,7 +8,8 @@ import avin.threads.{scope, sleep, withTimeout}
 import avin.time.{millis, seconds}
 
 import dev.avinlang.ssh.{
-  Exited, Local, Options, Pty, Session, Signalled, SshConfig, SshError, Stderr, Stdout
+  CommandEnded, Exited, ExitStatus, Local, Options, Pty, Session, Signalled, SshConfig, SshError,
+  Stderr, Stdout
 }
 
 uname(
@@ -34,6 +35,38 @@ follow(session: Session, command: string) -> Result[int, SshError] =
   running.wait()? match
     Exited(code) -> Ok(code)
     Signalled(signal, _) -> Ok(128)
+
+feed(
+    session: Session,
+    command: string,
+    input: Array[byte],
+) -> Result[(ExitStatus, string), SshError] =
+  val running = session.exec(command)?
+  defer _ = running.close()
+  running.stdin(input) match
+    Ok(_) | Err(CommandEnded) -> ()
+    Err(e) -> return Err(e)
+  running.closeStdin()?
+  val said = Buffer[byte]()
+  loop
+    running.next()? match
+      Some(Stderr(bytes)) -> said.addAll(bytes)
+      Some(_) -> ()
+      None -> break
+  Ok((running.wait()?, string.fromUtf8Lossy(said.toArray())))
+
+@test("the README's example of input given whole: read, and not read by a command that ends first")
+readmeFeed()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val input = patterned(5000000)
+    val (read, count) = made(feed(s, "wc -c >&2", input))
+    assert(read is Exited(0))
+    assertEq(count.trim, "5000000")
+    val (ended, said) = made(feed(s, "echo full >&2; exit 3", input))
+    assert(ended is Exited(3))
+    assertEq(said, "full\n")
 
 onEach(
     hosts: Vector[string],

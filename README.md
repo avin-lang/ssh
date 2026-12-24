@@ -24,7 +24,7 @@ Name it in your package's `avin.hocon`:
 
 ```hocon
 dependencies {
-  ssh { git = "github.com/avin-lang/ssh", version = "0.0.6" }
+  ssh { git = "github.com/avin-lang/ssh", version = "0.0.7" }
 }
 ```
 
@@ -73,6 +73,28 @@ follow(session: Session, command: string) -> Result[int, SshError] =
   running.wait()? match
     Exited(code) -> Ok(code)
     Signalled(signal, _) -> Ok(128)
+```
+
+A command given its input whole, whatever its size and whenever it reads it. One that ends before it has
+read it all has said why in its output, which is still there:
+
+```avin
+import dev.avinlang.ssh.{CommandEnded, ExitStatus, Session, SshError, Stderr}
+
+feed(session: Session, command: string, input: Array[byte]) -> Result[(ExitStatus, string), SshError] =
+  val running = session.exec(command)?
+  defer _ = running.close()
+  running.stdin(input) match
+    Ok(_) | Err(CommandEnded) -> ()
+    Err(e) -> return Err(e)
+  running.closeStdin()?
+  val said = Buffer[byte]()
+  loop
+    running.next()? match
+      Some(Stderr(bytes)) -> said.addAll(bytes)
+      Some(_) -> ()
+      None -> break
+  Ok((running.wait()?, string.fromUtf8Lossy(said.toArray())))
 ```
 
 The same command on many hosts at once, each on a lightweight thread of its own, each given ten
@@ -182,6 +204,12 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   as it arrives, `Stdout` or `Stderr` (or standard error merged or dropped), `stdin(bytes)` and
   `closeStdin()` feed its input (and it is an `io.ByteWriter`), `wait()` answers `Exited(code)` or
   `Signalled(signal, message)`, and `close()` ends it. Several run on one session at once.
+  The server takes about two megabytes a command has not read; past that `stdin` waits for the command,
+  reading what it prints meanwhile and keeping up to 16 MiB of it for `next`. A command that prints more
+  than that before it reads is waited for as long as the session's `timeout`;
+  `stdinReading(bytes, onOutput)` gives `onOutput` the output as it comes instead, however much there is.
+  A command that ended with input still unsent is `CommandEnded`, its output, its exit status and the
+  session still usable; input the server had room for is `Ok`, read or not.
   `run(command, limit)` runs one to its end and answers an `Output` with at most `limit` bytes of each
   stream kept.
 - **Terminals**: `exec(command, pty = Some(Pty(term, columns, rows, modes)))` runs a command on a
@@ -194,8 +222,9 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   (`direct-tcpip`, what `ssh -L` and `ssh -J` use) and answers a `Tunnel`, an `io.Reader` and
   `io.ByteWriter` with `receive`, `send`, `closeWrite` (a half-close) and `close`. `relay(conn)` joins
   it to a local connection both ways until both ends finish. A host or port the server cannot reach,
-  or forwarding it forbids, is `ChannelRefused`. Several tunnels and commands run on one session at
-  once. Listening on the server's side (`ssh -R`) is not bound.
+  or forwarding it forbids, is `ChannelRefused`. `send` keeps what comes back while it waits, as `stdin`
+  does, and is `TunnelEnded` where the host closed with bytes still unsent. Several tunnels and
+  commands run on one session at once. Listening on the server's side (`ssh -R`) is not bound.
 - **`~/.ssh/config`**: `SshConfig.load()`, `read(path)` and `parse(text)` read a configuration the
   way `ssh` does (`Host` patterns with `*`, `?` and `!`, the first value winning, `Include` with
   globs, `Match host`, `user` and `all`, comments, `=` and quotes); `host(alias)` answers its
@@ -208,7 +237,8 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   `download(remotePath, writer)` stream any `io.Reader` up and into any `io.ByteWriter`, and
   `putFile`/`getFile` do the same between local and remote files. `stat`, `mkdir`, `remove` and
   `removeDir` work on remote paths. The server's refusal is `SftpFailed(path, status, reason)` (a
-  missing file or directory is status 2); a failing local side is `Local(ioError)`.
+  missing file or directory is status 2, an SFTP server that went away status 7); a failing local side
+  is `Local(ioError)`.
 - **Errors**: every failure is an `SshError`; `safeToRetry` says which came before anything but the
   connection's own setting up reached the server.
 

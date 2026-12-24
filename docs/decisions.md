@@ -269,3 +269,39 @@ would hang up exactly the long-running commands this fixes). A server that close
 the command ended reads as `Exited(0)`, which is what libssh2 answers; no OpenSSH server does that.
 **Review with the user**: whether `wait` should take a limit of its own, apart from the session's
 `timeout`.
+
+## Writing to a channel reads what comes back, and keeps at most 16 MiB of it
+
+(Proposed 2026-12-24, branch `exec-stdin`.) The server takes about two megabytes on a channel before the
+command reads any, and holds the command back once two megabytes of its output are unread. A command
+that prints more than that before it reads, given more than that to read, stopped both ends for ever;
+and a command that had ended never made room at all. `Exec.stdin` and `Tunnel.send` now read while
+they wait for room, keeping the pieces for `next`, `wait` and `receive`, and answer `CommandEnded` or
+`TunnelEnded` once the server has closed the channel. They read only while there is no room, so a
+program whose input always fitted sees no change.
+
+- **What is kept is bounded, and past the bound the write waits as it did before.** With no bound, a
+  command that prints for ever and never reads would fill memory, and the session's `timeout` would not
+  stop it, since every wait is short. An error at the bound would break programs that are right: a command that
+  prints in the background while it reads its input was always held back by its window, and still takes
+  all of its input so. 16 MiB is what `run` keeps by default, eight windows.
+- **`stdinReading(bytes, onOutput)` hands the output over** instead, for a command that prints more than
+  the bound first, or is fed through a filter of any size.
+- **Input the server had room for is `Ok` though the command has ended.** An error there would come or
+  not by a race, to programs that send a line to a command that ignores it. So `CommandEnded` means that
+  input was left unsent, never that all that was sent was read.
+- **Nothing returns with a packet half sent.** libssh2 answers `EAGAIN` to every other call until the
+  call that began the packet has finished it, so a write reads only between packets, a relay makes
+  again the one call that is unfinished, and a keepalive is sent only while the socket takes bytes.
+- **After `wait`, `closeStdin`, `signal` and `resize` send nothing and are `Ok`**, and `stdin` is
+  `CommandEnded`: both ends have closed the channel, and OpenSSH's server drops the whole connection of a
+  client that names a channel it has let go.
+- **A relay whose host has closed returns `Ok`** once `local` sends more than there is room for, having
+  passed on what the host sent: closing `local` then tells it what the host's own close would have.
+- **An SFTP subsystem the server ended is `SftpFailed` with status 7**, connection lost, the code SFTP
+  sets aside for the client to give. The file open in it stays with the session, freed as it closes.
+
+A subsystem that ends before it has said its version (a server whose SFTP program is missing) cannot be
+seen: libssh2 keeps the channel to itself until then. `Session.sftp` waits as long as the session's
+`timeout` there. *Alternatives*: a second thread to read (a session belongs to one); an error with the
+number of bytes sent, for the caller to read and go on (every caller would write the same loop).

@@ -42,6 +42,9 @@ private val socketSend: int
 @c(const: "LIBSSH2_ERROR_KEY_EXCHANGE_FAILURE")
 private val keyExchangeFailure: int
 
+@c(const: "LIBSSH2_ERROR_INVAL")
+private val invalidState: int
+
 @c(const: "LIBSSH2_ERROR_TIMEOUT")
 private val timeoutError: int
 
@@ -348,6 +351,10 @@ private class RawChannel
   @c("int libssh2_channel_wait_closed(LIBSSH2_CHANNEL *self)")
   waitClosed() -> int
 
+  // How many bytes the server will still take on the channel. It reads nothing off the socket.
+  @c("unsigned long libssh2_channel_window_write_ex(LIBSSH2_CHANNEL *self, null unsigned long *window_size_initial)")
+  room() -> long
+
   @c("int libssh2_channel_get_exit_status(LIBSSH2_CHANNEL *self)")
   exitStatus() -> int
 
@@ -433,6 +440,10 @@ private class RawSftp
   @c("int libssh2_sftp_shutdown(LIBSSH2_SFTP *self)")
   shutdown() -> int
 
+  // The channel the subsystem runs on.
+  @c("LIBSSH2_CHANNEL *libssh2_sftp_get_channel(LIBSSH2_SFTP *self)", keeps: "self")
+  channel() -> Option[RawSftpChannel]
+
   @c("unsigned long libssh2_sftp_last_error(LIBSSH2_SFTP *self)")
   lastError() -> long
 
@@ -459,6 +470,12 @@ private class RawSftp
 
   @c("int libssh2_sftp_unlink_ex(LIBSSH2_SFTP *self, const char *filename, unsigned int filename_len)")
   unlink(path: string, pathLength: long) -> int
+
+// The channel of an SFTP subsystem, looked at and never written, read or freed: it is the subsystem's.
+@c(type: "LIBSSH2_CHANNEL *", kept: "sftp: RawSftp", release: "(void)self, (void)sftp")
+private class RawSftpChannel
+  @c("int libssh2_channel_eof(LIBSSH2_CHANNEL *self)")
+  atEof() -> int
 
 // A remote file open through SFTP. libssh2 frees it only in `libssh2_sftp_close_handle`, which talks
 // to the server, so giving the handle back frees nothing: the package closes every file it opens with

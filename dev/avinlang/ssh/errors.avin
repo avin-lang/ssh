@@ -34,6 +34,7 @@ data SshError
   ChannelRefused(reason: string)
   // The SFTP server refused an operation on the remote `path`: `status` is its SFTP status code (2 no
   // such file, 3 permission denied, 4 a failure it does not explain), `reason` that code in words.
+  // Status 7, connection lost, is given by the package itself: the server ended the SFTP subsystem.
   SftpFailed(path: string, status: int, reason: string)
   // A transfer's local side failed: the `Reader` an upload reads or the `ByteWriter` a download
   // writes.
@@ -45,6 +46,12 @@ data SshError
   Disconnected(reason: string)
   // The session or the command is closed, or the session was closed under the command.
   Closed
+  // The command ended before it had taken all of the input being written to it. What it printed and how
+  // it ended are still there to read, and the session goes on.
+  CommandEnded
+  // The host at the far end of a tunnel closed its connection before it had taken all that was being
+  // sent to it. What it sent is still there to read, and the session goes on.
+  TunnelEnded
   // A command or SFTP was asked of a session that has not logged in.
   NotAuthenticated
   // An earlier operation on the session stopped part-way, cancelled or timed out, which leaves the
@@ -88,6 +95,8 @@ impl Error for SshError
     TimedOut(operation) -> s"timed out waiting to $operation"
     Disconnected(reason) -> s"the connection was lost: $reason"
     Closed -> "the session is closed"
+    CommandEnded -> "the command ended before it had taken all of its input"
+    TunnelEnded -> "the host closed the tunnel before it had taken all that was sent"
     NotAuthenticated -> "the session has not logged in"
     Interrupted -> "an earlier operation on the session was interrupted, so it cannot be used"
     Invalid(reason) -> reason

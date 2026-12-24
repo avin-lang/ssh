@@ -5,9 +5,9 @@ import avin.io
 import avin.io.IoError
 
 import dev.avinlang.ssh.{
-  Agent, AuthFailed, ChangedHostKey, ChannelRefused, Closed, Connect, Disconnected, Exited, Failed,
-  Handshake, Interrupted, Invalid, KeyFile, KnownHosts, Local, NotAuthenticated, Output, SftpFailed,
-  Signalled, SshError, TimedOut, UnexpectedHostKey, UnknownHostKey
+  Agent, AuthFailed, ChangedHostKey, ChannelRefused, Closed, CommandEnded, Connect, Disconnected,
+  Exited, Failed, Handshake, Interrupted, Invalid, KeyFile, KnownHosts, Local, NotAuthenticated,
+  Output, SftpFailed, Signalled, SshError, TimedOut, TunnelEnded, UnexpectedHostKey, UnknownHostKey
 }
 
 @test("each error says what went wrong in a sentence of its own")
@@ -45,6 +45,8 @@ messages()
   assertEq(TimedOut("read").message, "timed out waiting to read")
   assertEq(Disconnected("eof").message, "the connection was lost: eof")
   assertEq(Closed.message, "the session is closed")
+  assertEq(CommandEnded.message, "the command ended before it had taken all of its input")
+  assertEq(TunnelEnded.message, "the host closed the tunnel before it had taken all that was sent")
   assert(Interrupted.message.contains("interrupted"))
   assertEq(Invalid("bad").message, "bad")
   assertEq(Failed(-34, "invalid").message, "libssh2 error -34: invalid")
@@ -84,6 +86,8 @@ retry()
     TimedOut("x"),
     Disconnected("x"),
     Closed,
+    CommandEnded,
+    TunnelEnded,
     Interrupted,
     Failed(-1, "x"),
     NotAuthenticated,

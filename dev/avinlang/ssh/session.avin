@@ -250,7 +250,9 @@ class Session private (private val link: Link): io.Close
     link.channels.addOne(ch)
     Ok(Tunnel(link, ch, host, port))
 
-  // Starts the SFTP subsystem, to transfer files over. `ChannelRefused` where the server runs none.
+  // Starts the SFTP subsystem, to transfer files over. `ChannelRefused` where the server runs none. One
+  // that ends as it starts, its program missing from the server for one, is waited for as long as the
+  // options' `timeout`: libssh2 does not say that it ended.
   sftp() -> Result[Sftp, SshError]
     link.usable()?
     if not link.raw.authenticated() then return Err(NotAuthenticated)
