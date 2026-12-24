@@ -194,7 +194,7 @@ private val modeRegular: int
 @c(
     type: "LIBSSH2_SESSION *",
     holds: "int sock = -1",
-    release: "(sock >= 0 ? shutdown(sock, SHUT_RDWR) : 0, libssh2_session_set_blocking(self, 1), libssh2_session_free(self), sock >= 0 ? close(sock) : 0)"
+    release: "(sock >= 0 ? shutdown(sock, SHUT_RDWR) : 0, libssh2_session_set_blocking(self, 1), libssh2_session_free(self), sock >= 0 ? close(sock) : 0)",
 )
 private class RawSession
   @c("void libssh2_session_set_blocking(LIBSSH2_SESSION *self, int blocking)")
@@ -215,7 +215,11 @@ private class RawSession
   @c("int libssh2_session_last_error(LIBSSH2_SESSION *self, out char **errmsg, null int *errmsg_len, int want_buf)")
   lastError(wantBuf: int) -> (int, Option[string])
 
-  @c("const char *libssh2_session_hostkey(LIBSSH2_SESSION *self, out size_t *len, out int *type)", view, length: "len")
+  @c(
+      "const char *libssh2_session_hostkey(LIBSSH2_SESSION *self, out size_t *len, out int *type)",
+      view,
+      length: "len",
+  )
   hostKey() -> (Option[ByteView], long, int)
 
   @c("const char *libssh2_hostkey_hash(LIBSSH2_SESSION *self, int hash_type)", view, length: "32")
@@ -239,27 +243,29 @@ private class RawSession
   @c("int libssh2_userauth_authenticated(LIBSSH2_SESSION *self)")
   authenticated() -> bool
 
-  @c(
-    "int libssh2_userauth_publickey_fromfile_ex(LIBSSH2_SESSION *self, const char *username, unsigned int username_len, const char *publickey, const char *privatekey, const char *passphrase)"
-  )
+  @c("int libssh2_userauth_publickey_fromfile_ex(LIBSSH2_SESSION *self, const char *username, unsigned int username_len, const char *publickey, const char *privatekey, const char *passphrase)")
   authKeyFile(
       user: string,
       userLength: long,
       publicKey: Option[string],
       privateKey: string,
-      passphrase: Option[string]
+      passphrase: Option[string],
   ) -> int
 
-  @c(
-    "int libssh2_userauth_password_ex(LIBSSH2_SESSION *self, const char *username, unsigned int username_len, const char *password, unsigned int password_len, null void (*passwd_change_cb)(LIBSSH2_SESSION *session, char **newpw, int *newpw_len, void **abstract))"
-  )
+  @c("int libssh2_userauth_password_ex(LIBSSH2_SESSION *self, const char *username, unsigned int username_len, const char *password, unsigned int password_len, null void (*passwd_change_cb)(LIBSSH2_SESSION *session, char **newpw, int *newpw_len, void **abstract))")
   authPassword(user: string, userLength: long, password: string, passwordLength: long) -> int
 
   @c(
       "LIBSSH2_CHANNEL *libssh2_channel_open_ex(LIBSSH2_SESSION *self, const char *channel_type, unsigned int channel_type_len, unsigned int window_size, unsigned int packet_size, null const char *message, unsigned int message_len)",
-      keeps: "self"
+      keeps: "self",
   )
-  openChannel(kind: string, kindLength: long, window: long, packet: long, messageLength: long) -> Option[RawChannel]
+  openChannel(
+      kind: string,
+      kindLength: long,
+      window: long,
+      packet: long,
+      messageLength: long,
+  ) -> Option[RawChannel]
 
   @c("LIBSSH2_KNOWNHOSTS *libssh2_knownhost_init(LIBSSH2_SESSION *self)", keeps: "self")
   knownHosts() -> Option[RawKnownHosts]
@@ -275,38 +281,34 @@ private class RawSession
   // which the server only logs.
   @c(
       "LIBSSH2_CHANNEL *libssh2_channel_direct_tcpip_ex(LIBSSH2_SESSION *self, const char *host, int port, const char *shost, int sport)",
-      keeps: "self"
+      keeps: "self",
   )
   directTcpip(host: string, port: int, shost: string, sport: int) -> Option[RawChannel]
 
-@c(
-  "LIBSSH2_SESSION *libssh2_session_init_ex(null void *(*my_alloc)(size_t count, void **abstract), null void (*my_free)(void *ptr, void **abstract), null void *(*my_realloc)(void *ptr, size_t count, void **abstract), null void *abstract)"
-)
+@c("LIBSSH2_SESSION *libssh2_session_init_ex(null void *(*my_alloc)(size_t count, void **abstract), null void (*my_free)(void *ptr, void **abstract), null void *(*my_realloc)(void *ptr, size_t count, void **abstract), null void *abstract)")
 private sessionInit() -> Option[RawSession]
 
 // A channel of a session. The package sends the protocol's close before giving the handle back, so
 // that the release's `libssh2_channel_free` has nothing left to say to the server and frees it at
 // once; a channel given back still open sends its close, or is freed with its session.
-@c(type: "LIBSSH2_CHANNEL *", kept: "session: RawSession", release: "session ? libssh2_channel_free(self) : 0")
+@c(
+    type: "LIBSSH2_CHANNEL *",
+    kept: "session: RawSession",
+    release: "session ? libssh2_channel_free(self) : 0",
+)
 private class RawChannel
   @c("int libssh2_channel_handle_extended_data2(LIBSSH2_CHANNEL *self, int ignore_mode)")
   extendedData(mode: int) -> int
 
-  @c(
-    "int libssh2_channel_process_startup(LIBSSH2_CHANNEL *self, const char *request, unsigned int request_len, const char *message, unsigned int message_len)"
-  )
+  @c("int libssh2_channel_process_startup(LIBSSH2_CHANNEL *self, const char *request, unsigned int request_len, const char *message, unsigned int message_len)")
   startup(request: string, requestLength: long, message: string, messageLength: long) -> int
 
   // A request that carries no message, `shell`: the request's packet then ends after its name, as
   // the protocol has it.
-  @c(
-    "int libssh2_channel_process_startup(LIBSSH2_CHANNEL *self, const char *request, unsigned int request_len, null const char *message, unsigned int message_len)"
-  )
+  @c("int libssh2_channel_process_startup(LIBSSH2_CHANNEL *self, const char *request, unsigned int request_len, null const char *message, unsigned int message_len)")
   startupBare(request: string, requestLength: long, messageLength: long) -> int
 
-  @c(
-    "int libssh2_channel_request_pty_ex(LIBSSH2_CHANNEL *self, const char *term, unsigned int term_len, const char *modes, length(modes) unsigned int modes_len, int width, int height, int width_px, int height_px)"
-  )
+  @c("int libssh2_channel_request_pty_ex(LIBSSH2_CHANNEL *self, const char *term, unsigned int term_len, const char *modes, length(modes) unsigned int modes_len, int width, int height, int width_px, int height_px)")
   requestPty(
       term: string,
       termLength: long,
@@ -314,20 +316,16 @@ private class RawChannel
       width: int,
       height: int,
       widthPx: int,
-      heightPx: int
+      heightPx: int,
   ) -> int
 
-  @c(
-    "int libssh2_channel_request_pty_size_ex(LIBSSH2_CHANNEL *self, int width, int height, int width_px, int height_px)"
-  )
+  @c("int libssh2_channel_request_pty_size_ex(LIBSSH2_CHANNEL *self, int width, int height, int width_px, int height_px)")
   requestPtySize(width: int, height: int, widthPx: int, heightPx: int) -> int
 
   @c("ssize_t libssh2_channel_read_ex(LIBSSH2_CHANNEL *self, int stream_id, char *buf, length(buf) size_t buflen)")
   readInto(stream: int, buf: Array[byte]) -> long
 
-  @c(
-    "ssize_t libssh2_channel_write_ex(LIBSSH2_CHANNEL *self, int stream_id, const char *buf, length(buf) size_t buflen)"
-  )
+  @c("ssize_t libssh2_channel_write_ex(LIBSSH2_CHANNEL *self, int stream_id, const char *buf, length(buf) size_t buflen)")
   writeFrom(stream: int, buf: Array[byte]) -> long
 
   @c("int libssh2_channel_send_eof(LIBSSH2_CHANNEL *self)")
@@ -355,7 +353,10 @@ private class RawChannel
 
   @c(
       "int libssh2_channel_get_exit_signal(LIBSSH2_CHANNEL *self, out char **exitsignal, out size_t *exitsignal_len, out char **errmsg, out size_t *errmsg_len, null char **langtag, null size_t *langtag_len)",
-      free: ["exitsignal: libssh2_free(session, exitsignal)", "errmsg: libssh2_free(session, errmsg)"]
+      free: [
+        "exitsignal: libssh2_free(session, exitsignal)",
+        "errmsg: libssh2_free(session, errmsg)",
+      ],
   )
   exitSignal() -> Result[(Option[string], long, Option[string], long), int]
 
@@ -363,15 +364,13 @@ private class RawChannel
 @c(
     type: "LIBSSH2_KNOWNHOSTS *",
     kept: "session: RawSession",
-    release: "session ? (libssh2_knownhost_free(self), 0) : 0"
+    release: "session ? (libssh2_knownhost_free(self), 0) : 0",
 )
 private class RawKnownHosts
   @c("int libssh2_knownhost_readfile(LIBSSH2_KNOWNHOSTS *self, const char *filename, int type)")
   readFile(path: string, kind: int) -> int
 
-  @c(
-    "int libssh2_knownhost_checkp(LIBSSH2_KNOWNHOSTS *self, const char *host, int port, const char *key, length(key) size_t keylen, int typemask, null struct libssh2_knownhost **knownhost)"
-  )
+  @c("int libssh2_knownhost_checkp(LIBSSH2_KNOWNHOSTS *self, const char *host, int port, const char *key, length(key) size_t keylen, int typemask, null struct libssh2_knownhost **knownhost)")
   check(host: string, port: int, key: Array[byte], typemask: int) -> int
 
 // A connection to an SSH agent, made through a session. Talking to the agent is a local socket's
@@ -379,7 +378,7 @@ private class RawKnownHosts
 @c(
     type: "LIBSSH2_AGENT *",
     kept: "session: RawSession",
-    release: "session ? (libssh2_agent_disconnect(self), libssh2_agent_free(self), 0) : 0"
+    release: "session ? (libssh2_agent_disconnect(self), libssh2_agent_free(self), 0) : 0",
 )
 private class RawAgent
   @c("void libssh2_agent_set_identity_path(LIBSSH2_AGENT *self, const char *path)")
@@ -393,25 +392,37 @@ private class RawAgent
 
   @c(
       "int libssh2_agent_get_identity(LIBSSH2_AGENT *self, out struct libssh2_agent_publickey **store, struct libssh2_agent_publickey *prev)",
-      keeps: "self"
+      keeps: "self",
   )
   identity(prev: Option[AgentKey]) -> (int, Option[AgentKey])
 
   @c(
     "int libssh2_agent_userauth(LIBSSH2_AGENT *self, const char *username, struct libssh2_agent_publickey *identity)",
-    blocking
+    blocking,
   )
   userauth(user: string, key: AgentKey) -> int
 
 // One key an agent holds, which belongs to the agent's list of them and is freed with it, so giving
 // the handle back frees nothing. It is valid until the list is read again or the agent is freed, so
 // the package uses each only within the one call that read the list, while the agent is open.
-@c(type: "struct libssh2_agent_publickey *", kept: "agent: RawAgent", release: "(void)self, (void)agent")
+@c(
+    type: "struct libssh2_agent_publickey *",
+    kept: "agent: RawAgent",
+    release: "(void)self, (void)agent",
+)
 private class AgentKey
 
 // The attributes of a remote file, as SFTP sends them; a field counts only where `flags` holds its bit.
 @c(struct: "LIBSSH2_SFTP_ATTRIBUTES")
-private data Attributes(flags: long, filesize: long, uid: long, gid: long, permissions: long, atime: long, mtime: long)
+private data Attributes(
+    flags: long,
+    filesize: long,
+    uid: long,
+    gid: long,
+    permissions: long,
+    atime: long,
+    mtime: long,
+)
 
 // An SFTP subsystem running on a channel of its session. Its channel belongs to the session, which
 // frees it, and the SFTP state with it, when it is freed itself; `shutdown` closes it earlier, the
@@ -427,13 +438,17 @@ private class RawSftp
 
   @c(
       "LIBSSH2_SFTP_HANDLE *libssh2_sftp_open_ex(LIBSSH2_SFTP *self, const char *filename, unsigned int filename_len, unsigned long flags, long mode, int open_type)",
-      keeps: "self"
+      keeps: "self",
   )
-  open(path: string, pathLength: long, flags: long, mode: long, openType: int) -> Option[RawSftpFile]
+  open(
+      path: string,
+      pathLength: long,
+      flags: long,
+      mode: long,
+      openType: int,
+  ) -> Option[RawSftpFile]
 
-  @c(
-    "int libssh2_sftp_stat_ex(LIBSSH2_SFTP *self, const char *path, unsigned int path_len, int stat_type, out LIBSSH2_SFTP_ATTRIBUTES *attrs)"
-  )
+  @c("int libssh2_sftp_stat_ex(LIBSSH2_SFTP *self, const char *path, unsigned int path_len, int stat_type, out LIBSSH2_SFTP_ATTRIBUTES *attrs)")
   stat(path: string, pathLength: long, statType: int) -> (int, Attributes)
 
   @c("int libssh2_sftp_mkdir_ex(LIBSSH2_SFTP *self, const char *path, unsigned int path_len, long mode)")

@@ -89,7 +89,7 @@ bigTransfer()
       defer _ = t.close()
       val piece = 65536
       var total = 0
-      for k in 0 ..< 64
+      for k in 0..<64
         val out = Array.tabulate(piece, i -> byte((k * piece + i) rem 251))
         assert(t.write(out).isOk)
         val back = Buffer[byte]()
@@ -133,10 +133,10 @@ severalTunnels()
       val s = loggedIn(dir, port, user)
       defer _ = s.close()
       val tunnels = Buffer[Tunnel]()
-      for i in 0 ..< 6
+      for i in 0..<6
         tunnels.addOne(made(s.tunnel("127.0.0.1", echo)))
       val cmd = made(s.exec("sleep 0.2; echo command"))
-      for i in 0 ..< 6
+      for i in 0..<6
         made(tunnels(i).send(s"message $i".utf8))
       // Last first: the others' answers wait in libssh2 meanwhile.
       var i = 5
@@ -237,7 +237,7 @@ relay()
         val (r, w) = conn.split()
         scope(cs ->
           val writer = cs.spawn(() ->
-            for k in 0 ..< 16
+            for k in 0..<16
               _ = w.write(Array.tabulate(65536, i -> byte((k * 65536 + i) rem 251)))
             // Closing the writing half tells the other end nothing more is coming.
             _ = w.close()
@@ -247,7 +247,7 @@ relay()
           loop
             r.read(65536) match
               Ok(bytes) if bytes.nonEmpty ->
-                for i in 0 ..< bytes.length
+                for i in 0..<bytes.length
                   if bytes(i) != byte((count + i) rem 251) then right = false
                 count += bytes.length
               _ -> break

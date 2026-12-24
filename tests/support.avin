@@ -20,7 +20,8 @@ server() -> Option[(string, int, string)] = process.env("SSH_TEST_DIR") match
 
 // The options every test session starts from: the server's own known-hosts file, and a timeout no
 // wait of a passing test comes near.
-testOptions(dir: string) -> Options = Options(knownHosts = Some(s"$dir/known_hosts"), timeout = Some(30.seconds))
+testOptions(dir: string) -> Options =
+  Options(knownHosts = Some(s"$dir/known_hosts"), timeout = Some(30.seconds))
 
 // The value of a result the test expects to succeed.
 made[T](r: Result[T, SshError]) -> T = r match
@@ -33,7 +34,8 @@ failure[T](r: Result[T, SshError]) -> SshError = r match
   Err(e) -> e
 
 // A session with the test server, not logged in.
-connected(dir: string, port: int) -> Session = made(Session.connect("127.0.0.1", port, testOptions(dir)))
+connected(dir: string, port: int) -> Session =
+  made(Session.connect("127.0.0.1", port, testOptions(dir)))
 
 // A session with the test server, logged in with the client key.
 loggedIn(dir: string, port: int, user: string) -> Session =

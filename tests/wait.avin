@@ -33,9 +33,10 @@ terminalDrainedThenWait()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)
     defer _ = s.close()
-    val e = made(
-      s.exec("echo before; exec sh -c 'exec >/dev/null 2>&1 </dev/null; sleep 1; exit 3'", pty = Some(Pty()))
-    )
+    val e = made(s.exec(
+      "echo before; exec sh -c 'exec >/dev/null 2>&1 </dev/null; sleep 1; exit 3'",
+      pty = Some(Pty()),
+    ))
     defer _ = e.close()
     val (out, _) = allOf(e)
     assert(out.contains("before"))
@@ -91,9 +92,11 @@ statusThenClose()
 @test("the session's timeout bounds a wait for a server that does not close, leaving it Interrupted")
 closeNeverComes()
   if server() is Some((dir, port, user))
-    val s = made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(millis(500))}))
+    val s =
+      made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(millis(500))}))
     made(s.authKey(user, s"$dir/client"))
-    val e = made(s.exec("exec sh -c 'exec >/dev/null 2>&1 </dev/null; sleep 20'", pty = Some(Pty())))
+    val e =
+      made(s.exec("exec sh -c 'exec >/dev/null 2>&1 </dev/null; sleep 20'", pty = Some(Pty())))
     val began = monotonic()
     assert(failure(e.wait()) is TimedOut(_))
     assert(monotonic() - began < seconds(5))
@@ -105,7 +108,8 @@ closeNeverComes()
 deadlineWhileWaitingForClose()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)
-    val e = made(s.exec("exec sh -c 'exec >/dev/null 2>&1 </dev/null; sleep 20'", pty = Some(Pty())))
+    val e =
+      made(s.exec("exec sh -c 'exec >/dev/null 2>&1 </dev/null; sleep 20'", pty = Some(Pty())))
     val began = monotonic()
     assertEq(withTimeout(millis(500), _ -> e.wait().isOk), None)
     assert(monotonic() - began < seconds(3))

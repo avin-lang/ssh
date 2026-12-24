@@ -29,7 +29,7 @@ class Checker: io.ByteWriter
   var wrong = false
 
   override write(bytes: Array[byte]) -> Result[unit, IoError]
-    for i in 0 ..< bytes.length
+    for i in 0..<bytes.length
       if bytes(i) != byte(int((count + long(i)) rem 251)) then wrong = true
     count += long(bytes.length)
     if bytes.length > largest then largest = bytes.length
@@ -47,11 +47,13 @@ class Stalling: io.Reader
 
 // A reader that fails at once.
 class Broken: io.Reader
-  override read(max: int) -> Result[Array[byte], IoError] = Err(IoError(io.Other("broken"), "read", "test"))
+  override read(max: int) -> Result[Array[byte], IoError] =
+    Err(IoError(io.Other("broken"), "read", "test"))
 
 // A writer that fails at once.
 class Refusing: io.ByteWriter
-  override write(bytes: Array[byte]) -> Result[unit, IoError] = Err(IoError(io.Other("full"), "write", "test"))
+  override write(bytes: Array[byte]) -> Result[unit, IoError] =
+    Err(IoError(io.Other("full"), "write", "test"))
 
 // A writer that keeps everything.
 class Keeper: io.ByteWriter
@@ -264,7 +266,8 @@ timeoutMidUpload()
     // window fills and the upload's next write waits until the deadline. (A named pipe cannot stand in
     // for it: the server seeks before every write, which a pipe refuses, so the write fails at once.)
     val other = loggedIn(dir, port, user)
-    val s = made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(millis(500))}))
+    val s =
+      made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(millis(500))}))
     made(s.authKey(user, s"$dir/client"))
     val sftp = made(s.sftp())
     val server = made(other.run("pgrep -n -x sftp-server")).stdoutText.trim
@@ -286,7 +289,8 @@ timeoutMidUpload()
 @test("the session's timeout in the middle of a download is TimedOut, and the session closes at once")
 timeoutMidDownload()
   if server() is Some((dir, port, user))
-    val s = made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(millis(300))}))
+    val s =
+      made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(millis(300))}))
     made(s.authKey(user, s"$dir/client"))
     val sftp = made(s.sftp())
     // A named pipe nothing writes: its read never answers.
@@ -304,7 +308,7 @@ timeoutMidDownload()
 @test("sessions collected with SFTP subsystems open free them; sessions made after still work")
 sftpCollected()
   if server() is Some((dir, port, user))
-    for _ in 0 ..< 20
+    for _ in 0..<20
       val s = loggedIn(dir, port, user)
       val sftp = made(s.sftp())
       assert(made(sftp.stat("/")).isDir)

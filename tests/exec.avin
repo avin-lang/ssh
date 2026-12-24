@@ -7,8 +7,8 @@ import avin.threads.{sleep, withTimeout}
 import avin.time.{millis, monotonic, seconds}
 
 import dev.avinlang.ssh.{
-  Closed, Discard, Exited, Interrupted, Invalid, Merge, NotAuthenticated, Signalled, Stderr, Stdout, TimedOut, Options,
-  Session
+  Closed, Discard, Exited, Interrupted, Invalid, Merge, NotAuthenticated, Signalled, Stderr, Stdout,
+  TimedOut, Options, Session
 }
 
 // Everything `e` prints, standard output and standard error apart, read to the end.
@@ -92,10 +92,11 @@ queuedOutput()
     // Each command's output, standard error, end and exit status come at once; reading one stream
     // takes them all off the socket. A wait on the socket for what is queued would run into the
     // session's timeout.
-    val s = made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(seconds(5))}))
+    val s =
+      made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(seconds(5))}))
     made(s.authKey(user, s"$dir/client"))
     defer _ = s.close()
-    for i in 0 ..< 300
+    for i in 0..<300
       val o = made(s.run(s"echo $i; echo e$i >&2"))
       assertEq(o.stdoutText, s"$i\n")
       assertEq(o.stderrText, s"e$i\n")
@@ -182,7 +183,7 @@ largeStdin()
     val e = made(s.exec("wc -c"))
     defer _ = e.close()
     val piece = Array.fill(65536, byte(int('x')))
-    for _ in 0 ..< 16 do made(e.stdin(piece))
+    for _ in 0..<16 do made(e.stdin(piece))
     made(e.closeStdin())
     val (out, _) = drained(e)
     assertEq(out.trim, "1048576")
@@ -193,7 +194,7 @@ severalAtOnce()
     val s = loggedIn(dir, port, user)
     defer _ = s.close()
     val running = Buffer[dev.avinlang.ssh.Exec]()
-    for i in 0 ..< 5
+    for i in 0..<5
       running.addOne(made(s.exec(s"sleep 0.2; echo command$i")))
     // Read last first: the earlier commands' output waits in libssh2 meanwhile.
     var i = 4
@@ -229,7 +230,8 @@ deadlineMidExec()
 @test("the session's timeout ends a wait with TimedOut, which leaves it Interrupted")
 sessionTimeout()
   if server() is Some((dir, port, user))
-    val s = made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(millis(300))}))
+    val s =
+      made(Session.connect("127.0.0.1", port, testOptions(dir) with {timeout = Some(millis(300))}))
     made(s.authKey(user, s"$dir/client"))
     assert(failure(s.run("sleep 10")) is TimedOut(_))
     assert(failure(s.run("true")) is Interrupted)
@@ -337,7 +339,7 @@ started(s: Session, command: string) -> dev.avinlang.ssh.Exec
 // Whether no process running `command` is left on the server, waiting up to two seconds for them to
 // go.
 gone(s: Session, command: string) -> bool
-  for _ in 0 ..< 20
+  for _ in 0..<20
     if made(s.run(s"pgrep -f -x '$command'")).status is Exited(1) then return true
     sleep(millis(100))
   false

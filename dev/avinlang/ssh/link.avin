@@ -10,7 +10,7 @@ private class Link(
     val socket: Socket,
     val host: string,
     val port: int,
-    val options: Options
+    val options: Options,
 )
   var closed = false
   // Whether the release closes the descriptor: from the handshake on, the session holds it.
@@ -93,7 +93,7 @@ private class Link(
       _ = within(
         "disconnect",
         options.closeTimeout,
-        () -> raw.disconnect(disconnectByApplication, "closed by the client", "")
+        () -> raw.disconnect(disconnectByApplication, "closed by the client", ""),
       )
     if files.nonEmpty or closing.nonEmpty
       cutConnection()
@@ -296,7 +296,13 @@ private class Link(
 
   // Waits, with no limit, until `local` can be read where `read` says, or written where `write` says,
   // or the session's socket is ready as libssh2 last asked where `host` says: a relay's wait.
-  awaitWith(operation: string, local: ByteStream, read: bool, write: bool, host: bool) -> Result[unit, SshError]
+  awaitWith(
+      operation: string,
+      local: ByteStream,
+      read: bool,
+      write: bool,
+      host: bool,
+  ) -> Result[unit, SshError]
     val toHost = if not host then 0 elif raw.blockDirections() & blockOutbound != 0 then 2 else 1
     waiting = true
     socket.waitWith(local, read, write, toHost)
@@ -321,7 +327,11 @@ private class Link(
 // The error libssh2's `code` stands for, with `reason` its words.
 private errorOf(code: int, reason: string) -> SshError
   if code == timeoutError or code == socketTimeout then return TimedOut(reason)
-  if code == socketDisconnect or code == socketSend or code == socketRecv or code == socketNone or code == badSocket
+  if (code == socketDisconnect
+      or code == socketSend
+      or code == socketRecv
+      or code == socketNone
+      or code == badSocket)
     return Disconnected(reason)
   if code == bannerRecv or code == bannerSend or code == kexFailure or code == keyExchangeFailure
     return Handshake(reason)

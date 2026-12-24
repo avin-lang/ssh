@@ -10,8 +10,8 @@ import avin.threads.{scope, withTimeout}
 import avin.time.{millis, monotonic, seconds}
 
 import dev.avinlang.ssh.{
-  AcceptNew, ChangedHostKey, Closed, Connect, Handshake, Options, Pinned, Session, SshError, Strict, UnexpectedHostKey,
-  UnknownHostKey
+  AcceptNew, ChangedHostKey, Closed, Connect, Handshake, Options, Pinned, Session, SshError, Strict,
+  UnexpectedHostKey, UnknownHostKey
 }
 
 // A port nothing listens on: one a listener was just given and gave back.
@@ -71,14 +71,19 @@ unknownHost()
 @test("a known_hosts file that does not exist is a host missing from it")
 missingKnownHosts()
   if server() is Some((dir, port, _))
-    val r = Session.connect("127.0.0.1", port, Options(knownHosts = Some(s"$dir/no/such/known_hosts")))
+    val r =
+      Session.connect("127.0.0.1", port, Options(knownHosts = Some(s"$dir/no/such/known_hosts")))
     assert(failure(r) is UnknownHostKey(_, _, _))
 
 @test("a host listed with another key is refused, under Strict and under AcceptNew")
 changedHost()
   if server() is Some((dir, port, _))
     for policy in [Strict, AcceptNew]
-      val r = Session.connect("127.0.0.1", port, Options(knownHosts = Some(s"$dir/other_hosts"), hostKeys = policy))
+      val r = Session.connect(
+        "127.0.0.1",
+        port,
+        Options(knownHosts = Some(s"$dir/other_hosts"), hostKeys = policy),
+      )
       failure(r) match
         ChangedHostKey(host, p, fp) ->
           assertEq(host, "127.0.0.1")
@@ -97,7 +102,11 @@ acceptNew()
   if server() is Some((dir, port, _))
     val path = s"$dir/accepted/known_hosts"
     if fs.exists(path) then made(fs.remove(path).mapErr(e -> fail(e.message)))
-    val first = made(Session.connect("127.0.0.1", port, Options(knownHosts = Some(path), hostKeys = AcceptNew)))
+    val first = made(Session.connect(
+      "127.0.0.1",
+      port,
+      Options(knownHosts = Some(path), hostKeys = AcceptNew),
+    ))
     _ = first.close()
     val text = fs.readText(path) match
       Ok(t) -> t
@@ -108,7 +117,11 @@ acceptNew()
     val second = made(Session.connect("127.0.0.1", port, Options(knownHosts = Some(path))))
     _ = second.close()
     // A second AcceptNew session adds nothing.
-    val third = made(Session.connect("127.0.0.1", port, Options(knownHosts = Some(path), hostKeys = AcceptNew)))
+    val third = made(Session.connect(
+      "127.0.0.1",
+      port,
+      Options(knownHosts = Some(path), hostKeys = AcceptNew),
+    ))
     _ = third.close()
     assertEq(fs.readText(path).getOrElse(""), text)
 
@@ -116,13 +129,15 @@ acceptNew()
 acceptNewAfterUnendedLine()
   if server() is Some((dir, port, _))
     val path = s"$dir/unended_hosts"
-    made(
-      fs.writeText(
-        path,
-        "[example.invalid]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-      ).mapErr(e -> fail(e.message))
-    )
-    val s = made(Session.connect("127.0.0.1", port, Options(knownHosts = Some(path), hostKeys = AcceptNew)))
+    made(fs.writeText(
+      path,
+      "[example.invalid]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+    ).mapErr(e -> fail(e.message)))
+    val s = made(Session.connect(
+      "127.0.0.1",
+      port,
+      Options(knownHosts = Some(path), hostKeys = AcceptNew),
+    ))
     _ = s.close()
     val lines = fs.readText(path).getOrElse("").split('\n')
     assertEq(lines.length, 3)
@@ -158,7 +173,11 @@ unlistedTypeOrder()
     failure(Session.connect("127.0.0.1", port, Options(knownHosts = Some(path)))) match
       UnknownHostKey(_, _, fp) -> assertEq(fp, presented(dir, port, "known_hosts"))
       e -> fail(s"expected UnknownHostKey, got ${e.message}")
-    val s = made(Session.connect("127.0.0.1", port, Options(knownHosts = Some(path), hostKeys = AcceptNew)))
+    val s = made(Session.connect(
+      "127.0.0.1",
+      port,
+      Options(knownHosts = Some(path), hostKeys = AcceptNew),
+    ))
     _ = s.close()
     assert(fs.readText(path).getOrElse("").startsWith(s"[127.0.0.1]:$port ssh-ed25519 "))
 
@@ -174,9 +193,11 @@ pinnedOrder()
 pinned()
   if server() is Some((dir, port, _))
     val fp = made(connected(dir, port).hostKeyFingerprint())
-    val s = made(
-      Session.connect("127.0.0.1", port, Options(knownHosts = Some(s"$dir/no_such_file"), hostKeys = Pinned(fp)))
-    )
+    val s = made(Session.connect(
+      "127.0.0.1",
+      port,
+      Options(knownHosts = Some(s"$dir/no_such_file"), hostKeys = Pinned(fp)),
+    ))
     _ = s.close()
 
 @test("a pinned fingerprint that is not the server's is refused, naming both")

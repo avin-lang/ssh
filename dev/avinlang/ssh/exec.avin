@@ -57,7 +57,7 @@ class Exec private (
     private val link: Link,
     private val raw: RawChannel,
     private val mode: StderrMode,
-    private val onTerminal: bool = false
+    private val onTerminal: bool = false,
 ): io.ByteWriter, io.Close
   private var closed = false
   // Whether each stream has ended.

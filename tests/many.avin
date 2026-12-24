@@ -44,17 +44,17 @@ twoHundred()
     val open = WaitGroup()
     open.add(200)
     val answers = scope(sc ->
-      val threads = (0 ..< 200).map(i -> sc.spawn(() -> oneSession(dir, port, user, i, open)))
+      val threads = (0..<200).map(i -> sc.spawn(() -> oneSession(dir, port, user, i, open)))
       threads.map(t -> t.join()))
     val took = monotonic() - began
-    for i in 0 ..< 200 do assertEq(answers(i), s"$i")
+    for i in 0..<200 do assertEq(answers(i), s"$i")
     println(s"200 sessions took $took")
     assert(took < seconds(120))
 
 @test("sessions and commands nobody closed are given back by the collector, commands first")
 collected()
   if server() is Some((dir, port, user))
-    for i in 0 ..< 30
+    for i in 0..<30
       val s = loggedIn(dir, port, user)
       // A command left open, its output unread, and a session nobody closes.
       _ = made(s.exec("echo left"))

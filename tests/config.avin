@@ -13,7 +13,8 @@ import dev.avinlang.ssh.{
 }
 
 // The configuration `text` holds, which the test expects to be read.
-parsedConfig(text: string, dir: string = ".") -> SshConfig = made(SshConfig.parse(text, "test_config", dir))
+parsedConfig(text: string, dir: string = ".") -> SshConfig =
+  made(SshConfig.parse(text, "test_config", dir))
 
 // What `text` says about `alias`.
 hostIn(text: string, alias: string) -> HostConfig = made(parsedConfig(text).host(alias))
@@ -32,7 +33,7 @@ home() -> string = process.homeDir().getOrElse("")
 everyKeyword()
   val h = hostIn(
     "Host web\n  HostName web.example.com\n  User deploy\n  Port 2222\n  IdentityFile /keys/a\n  IdentityFile /keys/b\n  ProxyJump bastion\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile /keys/known\n  ConnectTimeout 7\n  ServerAliveInterval 15\n  IdentitiesOnly yes\n",
-    "web"
+    "web",
   )
   assertEq(h.alias, "web")
   assertEq(h.hostName, "web.example.com")
@@ -65,14 +66,21 @@ defaults()
 
 @test("StrictHostKeyChecking: yes and ask are Strict, accept-new, no and off AcceptNew, in any case")
 strictness()
-  for (v, strict) in [("yes", true), ("ASK", true), ("accept-new", false), ("No", false), ("off", false)]
+  for (v, strict) in [
+    ("yes", true),
+    ("ASK", true),
+    ("accept-new", false),
+    ("No", false),
+    ("off", false),
+  ]
     val h = hostIn(s"StrictHostKeyChecking $v\n", "x")
     if strict then assert(h.hostKeys is Some(Strict)) else assert(h.hostKeys is Some(AcceptNew))
   assertEq(refusal("StrictHostKeyChecking maybe\n").0, 1)
 
 @test("ProxyJump none is no jump host, and 0 seconds is no timeout and no keepalive")
 noneAndZero()
-  val h = hostIn("ProxyJump none\nConnectTimeout 0\nServerAliveInterval 0\nIdentitiesOnly no\n", "x")
+  val h =
+    hostIn("ProxyJump none\nConnectTimeout 0\nServerAliveInterval 0\nIdentitiesOnly no\n", "x")
   assertEq(h.proxyJump, None)
   assertEq(h.connectTimeout, None)
   assertEq(h.keepalive, None)
@@ -100,7 +108,7 @@ negation()
   // The negation's place on the line does not matter.
   assertEq(
     hostIn("Host !secret.example.com *.example.com\n User public\n", "secret.example.com").user,
-    process.env("USER").getOrElse("")
+    process.env("USER").getOrElse(""),
   )
   // A block of negations alone applies to no host.
   assertEq(hostIn("Host !foo\n Port 2000\n", "bar").port, 22)
@@ -132,10 +140,16 @@ expansion()
   val h = hostIn(text, "web")
   assertEq(h.hostName, "web.example.com")
   val me = process.env("USER").getOrElse("")
-  assertEq(h.identityFiles, [s"${home()}/.ssh/web_deploy", s"${home()}/web.example.com-2022-$me-100%", home()])
+  assertEq(
+    h.identityFiles,
+    [s"${home()}/.ssh/web_deploy", s"${home()}/web.example.com-2022-$me-100%", home()],
+  )
   assertEq(h.knownHosts, Some(s"${home()}/known/web.example.com"))
   // A ~ elsewhere than at the start, or before a user's name, is left as it is.
-  assertEq(hostIn("IdentityFile /a/~/b\nIdentityFile ~other/k\n", "x").identityFiles, ["/a/~/b", "~other/k"])
+  assertEq(
+    hostIn("IdentityFile /a/~/b\nIdentityFile ~other/k\n", "x").identityFiles,
+    ["/a/~/b", "~other/k"],
+  )
   // An unknown token is refused, naming it.
   parsedConfig("IdentityFile /k/%z\n").host("x") match
     Err(Config(_, _, reason)) -> assert(reason.contains("%z"))
@@ -199,7 +213,10 @@ matching()
   assertEq(db.identityFiles, ["/k/deploy"])
   assertEq(hostIn(text, "x").identityFiles.length, 0)
   // `Match host` before any HostName fits the alias; `Match host` and `user` together need both.
-  assertEq(hostIn("Match host web user nobody\n  Port 1\nMatch host web\n  Port 2\n", "web").port, 2)
+  assertEq(
+    hostIn("Match host web user nobody\n  Port 1\nMatch host web\n  Port 2\n", "web").port,
+    2,
+  )
   assertEq(hostIn("Match HOST web\n  Port 3\n", "WEB").port, 3)
 
 @test("a Match criterion other than host, user and all is refused, naming it and its line")
@@ -212,7 +229,7 @@ matchRefusals()
     "originalhost x",
     "localnetwork 10.0.0.0/8",
     "tagged t",
-    "!host x"
+    "!host x",
   ]
     val (line, reason) = refusal(s"Host a\n  Port 1\nMatch $criterion\n  Port 2\n")
     assertEq(line, 3)
@@ -235,14 +252,15 @@ badValues()
   assertEq(refusal("Include\n").0, 1)
   assertEq(refusal("IdentityFile \"/no/closing\n").0, 1)
   // Keywords the package does not use, with any arguments or none.
-  assertEq(hostIn("ForwardAgent yes\nCompression\nLocalForward 8080 localhost:80\nPort 2\n", "x").port, 2)
+  assertEq(
+    hostIn("ForwardAgent yes\nCompression\nLocalForward 8080 localhost:80\nPort 2\n", "x").port,
+    2,
+  )
   // One with no arguments in a block that applies, and in one that does not.
   assertEq(hostIn("Host x\n  Compression\n  Port 3\nHost y\n  Compression\n", "x").port, 3)
   assertEq(hostIn("Host x\n  Compression\n  Port 3\nHost y\n  Compression\n", "y").port, 22)
 
-@test(
-  "a file that does not exist is Config naming it; load answers an empty configuration where ~/.ssh/config is missing"
-)
+@test("a file that does not exist is Config naming it; load answers an empty configuration where ~/.ssh/config is missing")
 missingConfig()
   SshConfig.read("/no/such/dir/config") match
     Err(Config(path, 0, reason)) ->
@@ -256,9 +274,10 @@ missingConfig()
 optionsFrom()
   val h = hostIn(
     "ConnectTimeout 4\nServerAliveInterval 20\nStrictHostKeyChecking accept-new\nUserKnownHostsFile /k/known\n",
-    "x"
+    "x",
   )
-  val base = Options(timeout = Some(30.seconds), hostKeys = Pinned("SHA256:x"), closeTimeout = 2.seconds)
+  val base =
+    Options(timeout = Some(30.seconds), hostKeys = Pinned("SHA256:x"), closeTimeout = 2.seconds)
   val o = h.options(base)
   assertEq(o.connectTimeout, Some(4.seconds))
   assertEq(o.keepalive, Some(20.seconds))
@@ -274,14 +293,13 @@ optionsFrom()
 // A configuration for the test server: `testbox` is it, logged in with the client key, its host key
 // checked against its own file.
 serverConfig(dir: string, port: int, user: string, extra: string = "") -> SshConfig =
-  parsedConfig(
-    s"Host testbox\n  HostName 127.0.0.1\n  Port $port\n$extra\nHost *\n  User $user\n  IdentityFile $dir/client\n  UserKnownHostsFile $dir/known_hosts\n  StrictHostKeyChecking yes\n  ConnectTimeout 20\n"
-  )
+  parsedConfig(s"Host testbox\n  HostName 127.0.0.1\n  Port $port\n$extra\nHost *\n  User $user\n  IdentityFile $dir/client\n  UserKnownHostsFile $dir/known_hosts\n  StrictHostKeyChecking yes\n  ConnectTimeout 20\n")
 
 @test("connect by alias resolves the host through the configuration and logs in")
 connectByAlias()
   if server() is Some((dir, port, user))
-    val s = made(serverConfig(dir, port, user).connect("testbox", Options(timeout = Some(30.seconds))))
+    val s =
+      made(serverConfig(dir, port, user).connect("testbox", Options(timeout = Some(30.seconds))))
     defer _ = s.close()
     assert(s.isAuthenticated)
     assertEq(s.host, "127.0.0.1")
@@ -295,23 +313,24 @@ identitiesOnly()
     val s = made(c.connect("testbox"))
     assert(s.isAuthenticated)
     _ = s.close()
-    val stranger = parsedConfig(
-      s"Host testbox\n  HostName 127.0.0.1\n  Port $port\n  User $user\n  IdentitiesOnly yes\n  IdentityFile $dir/stranger\n  UserKnownHostsFile $dir/known_hosts\n"
-    )
+    val stranger = parsedConfig(s"Host testbox\n  HostName 127.0.0.1\n  Port $port\n  User $user\n  IdentitiesOnly yes\n  IdentityFile $dir/stranger\n  UserKnownHostsFile $dir/known_hosts\n")
     assert(failure(stranger.connect("testbox")) is dev.avinlang.ssh.AuthFailed(_, _))
 
 @test("connect by alias checks the host key under the configuration's known-hosts file")
 aliasHostKey()
   if server() is Some((dir, port, user))
-    val c = parsedConfig(
-      s"Host testbox\n  HostName 127.0.0.1\n  Port $port\n  User $user\n  UserKnownHostsFile $dir/other_hosts\n"
-    )
+    val c = parsedConfig(s"Host testbox\n  HostName 127.0.0.1\n  Port $port\n  User $user\n  UserKnownHostsFile $dir/other_hosts\n")
     assert(failure(c.connect("testbox")) is dev.avinlang.ssh.ChangedHostKey(_, _, _))
 
 @test("connect through a ProxyJump host reaches the target, its key checked under its own name")
 proxyJump()
   if server() is Some((dir, port, user))
-    val c = serverConfig(dir, port, user, s"Host target\n  HostName localhost\n  Port $port\n  ProxyJump testbox")
+    val c = serverConfig(
+      dir,
+      port,
+      user,
+      s"Host target\n  HostName localhost\n  Port $port\n  ProxyJump testbox",
+    )
     val s = made(c.connect("target"))
     defer _ = s.close()
     assertEq(s.host, "localhost")
@@ -327,7 +346,7 @@ proxyJumpTwice()
       dir,
       port,
       user,
-      s"Host target\n  HostName localhost\n  Port $port\n  ProxyJump testbox,$user@127.0.0.1:$port\nHost target2\n  HostName localhost\n  Port $port\n  ProxyJump ssh://[127.0.0.1]:$port"
+      s"Host target\n  HostName localhost\n  Port $port\n  ProxyJump testbox,$user@127.0.0.1:$port\nHost target2\n  HostName localhost\n  Port $port\n  ProxyJump ssh://[127.0.0.1]:$port",
     )
     val s = made(c.connect("target"))
     assertEq(made(s.run("echo twice")).stdoutText, "twice\n")
@@ -344,7 +363,7 @@ proxyJumpFails()
       dir,
       port,
       user,
-      s"Host nowhere\n  HostName 127.0.0.1\n  Port $dead\nHost viaDead\n  HostName localhost\n  Port $port\n  ProxyJump nowhere\nHost toDead\n  HostName 127.0.0.1\n  Port $dead\n  ProxyJump testbox\nHost bad1\n  ProxyJump user@[::1\nHost bad2\n  ProxyJump host:notaport\nHost bad3\n  ProxyJump ,\nHost loop\n  ProxyJump loop"
+      s"Host nowhere\n  HostName 127.0.0.1\n  Port $dead\nHost viaDead\n  HostName localhost\n  Port $port\n  ProxyJump nowhere\nHost toDead\n  HostName 127.0.0.1\n  Port $dead\n  ProxyJump testbox\nHost bad1\n  ProxyJump user@[::1\nHost bad2\n  ProxyJump host:notaport\nHost bad3\n  ProxyJump ,\nHost loop\n  ProxyJump loop",
     )
     assert(failure(c.connect("viaDead")) is Connect(_))
     assert(failure(c.connect("toDead")) is dev.avinlang.ssh.ChannelRefused(_))

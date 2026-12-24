@@ -19,7 +19,8 @@ impl Pty
       return Err(Invalid(s"a terminal type of printable ASCII is needed, not \"$term\""))
     checkSize(columns, rows)?
     for (opcode, value) in modes
-      if not (1 <= opcode <= 159) then return Err(Invalid(s"no terminal mode has the opcode $opcode"))
+      if not (1 <= opcode <= 159)
+        return Err(Invalid(s"no terminal mode has the opcode $opcode"))
       if value < 0 then return Err(Invalid(s"terminal mode $opcode cannot be $value"))
     Ok(())
 
@@ -38,7 +39,10 @@ impl Pty
 
 // `Ok` where `columns` by `rows` is a terminal's size: at least one of each.
 private checkSize(columns: int, rows: int) -> Result[unit, SshError] =
-  if columns < 1 or rows < 1 then Err(Invalid(s"a terminal of $columns columns and $rows rows")) else Ok(())
+  if columns < 1 or rows < 1
+    Err(Invalid(s"a terminal of $columns columns and $rows rows"))
+  else
+    Ok(())
 
 // The opcodes of the terminal modes most often set, from the SSH protocol's list (RFC 4254 §8). A
 // flag's value is 1 for on and 0 for off; a character's is its code; a speed's is in bits a second.

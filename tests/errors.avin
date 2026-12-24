@@ -5,9 +5,9 @@ import avin.io
 import avin.io.IoError
 
 import dev.avinlang.ssh.{
-  Agent, AuthFailed, ChangedHostKey, ChannelRefused, Closed, Connect, Disconnected, Exited, Failed, Handshake,
-  Interrupted, Invalid, KeyFile, KnownHosts, Local, NotAuthenticated, Output, SftpFailed, Signalled, SshError, TimedOut,
-  UnexpectedHostKey, UnknownHostKey
+  Agent, AuthFailed, ChangedHostKey, ChannelRefused, Closed, Connect, Disconnected, Exited, Failed,
+  Handshake, Interrupted, Invalid, KeyFile, KnownHosts, Local, NotAuthenticated, Output, SftpFailed,
+  Signalled, SshError, TimedOut, UnexpectedHostKey, UnknownHostKey
 }
 
 @test("each error says what went wrong in a sentence of its own")
@@ -16,16 +16,30 @@ messages()
   assertEq(Connect(refused).message, "cannot connect: cannot connect to h:22: connection refused")
   assertEq(Handshake("no banner").message, "the SSH handshake failed: no banner")
   assertEq(UnknownHostKey("h", 22, "SHA256:x").message, "the host key of h is not known (SHA256:x)")
-  assertEq(UnknownHostKey("h", 2222, "SHA256:x").message, "the host key of h:2222 is not known (SHA256:x)")
-  assert(ChangedHostKey("h", 22, "SHA256:x").message.contains("is not the one known for it (SHA256:x)"))
-  assertEq(UnexpectedHostKey("SHA256:a", "SHA256:b").message, "the host key is SHA256:b, not the pinned SHA256:a")
+  assertEq(
+    UnknownHostKey("h", 2222, "SHA256:x").message,
+    "the host key of h:2222 is not known (SHA256:x)",
+  )
+  assert(ChangedHostKey(
+    "h", 22, "SHA256:x"
+  ).message.contains("is not the one known for it (SHA256:x)"))
+  assertEq(
+    UnexpectedHostKey("SHA256:a", "SHA256:b").message,
+    "the host key is SHA256:b, not the pinned SHA256:a",
+  )
   assertEq(KnownHosts("/k", "bad").message, "cannot use the known hosts in /k: bad")
   assertEq(
     AuthFailed("password", ["publickey", "password"]).message,
-    "the server refused password authentication (it offers: publickey, password)"
+    "the server refused password authentication (it offers: publickey, password)",
   )
-  assertEq(AuthFailed("publickey", []).message, "the server refused publickey authentication (it offers: none)")
-  assertEq(KeyFile("/k", "wrong passphrase").message, "cannot use the private key /k: wrong passphrase")
+  assertEq(
+    AuthFailed("publickey", []).message,
+    "the server refused publickey authentication (it offers: none)",
+  )
+  assertEq(
+    KeyFile("/k", "wrong passphrase").message,
+    "cannot use the private key /k: wrong passphrase",
+  )
   assertEq(Agent("no keys").message, "SSH agent: no keys")
   assertEq(ChannelRefused("denied").message, "the server refused the channel: denied")
   assertEq(TimedOut("read").message, "timed out waiting to read")
@@ -74,7 +88,7 @@ retry()
     Failed(-1, "x"),
     NotAuthenticated,
     SftpFailed("/x", 2, "x"),
-    Local(IoError(io.Other("x"), "read", "y"))
+    Local(IoError(io.Other("x"), "read", "y")),
   ]
   for e in never do assert(not e.safeToRetry)
 

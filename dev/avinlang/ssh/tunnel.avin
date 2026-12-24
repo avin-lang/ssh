@@ -22,7 +22,7 @@ class Tunnel private (
     private val link: Link,
     private val raw: RawChannel,
     val host: string,
-    val port: int
+    val port: int,
 ): io.Reader, io.ByteWriter, io.Close
   private var closed = false
   private var ended = false
@@ -136,7 +136,8 @@ class Tunnel private (
         progress = true
       var hostBlocked = false
       if hostAt < toHost.length
-        val n = raw.writeFrom(0, if hostAt == 0 then toHost else toHost.slice(hostAt, toHost.length))
+        val n =
+          raw.writeFrom(0, if hostAt == 0 then toHost else toHost.slice(hostAt, toHost.length))
         if n > 0
           hostAt += int(n)
           up += n
@@ -157,7 +158,9 @@ class Tunnel private (
       if localShut and writeClosed then return Ok((up, down))
       if not progress
         // Bytes for the tunnel already read off the socket wait in libssh2's queue.
-        val queued = localAt == toLocal.length and not ended and (raw.queued(0) != 0 or raw.atEof() != 0)
+        val queued = localAt == toLocal.length
+          and not ended
+          and (raw.queued(0) != 0 or raw.atEof() != 0)
         if not queued
           val wantsHost = hostBlocked or (localAt == toLocal.length and not ended)
           val wantsRead = hostAt == toHost.length and not localEnded

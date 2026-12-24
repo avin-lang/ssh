@@ -67,7 +67,7 @@ impl HostConfig
       connectTimeout = if connectTimeout.isDefined then connectTimeout else base.connectTimeout,
       hostKeys = hostKeys.getOrElse(base.hostKeys),
       knownHosts = if knownHosts.isDefined then knownHosts else base.knownHosts,
-      keepalive = if keepalive.isDefined then keepalive else base.keepalive
+      keepalive = if keepalive.isDefined then keepalive else base.keepalive,
     }
 
 // An SSH configuration, read from `~/.ssh/config` by `load`, from a file by `read`, or from text by
@@ -121,8 +121,14 @@ class SshConfig private (private val entries: Vector[Entry], val path: string)
         Err(e)
 
   // A session with `h` through the last of the jump hosts `spec` names, the others before it.
-  private jumped(spec: string, h: HostConfig, options: Options, depth: int) -> Result[Session, SshError]
-    if depth >= MaxJumps then return Err(Config(path, 0, s"ProxyJump goes through more than $MaxJumps hosts"))
+  private jumped(
+      spec: string,
+      h: HostConfig,
+      options: Options,
+      depth: int,
+  ) -> Result[Session, SshError]
+    if depth >= MaxJumps
+      return Err(Config(path, 0, s"ProxyJump goes through more than $MaxJumps hosts"))
     val hops = spec.split(',').map(s -> s.trim).filter(s -> s.nonEmpty)
     if hops.isEmpty then return Err(Config(path, 0, "ProxyJump names no host"))
     val (jumpUser, jumpHost, jumpPort) = jumpTarget(hops.last, path)?
@@ -130,7 +136,7 @@ class SshConfig private (private val entries: Vector[Entry], val path: string)
     val jump = named with {
       user = jumpUser.getOrElse(named.user),
       port = jumpPort.getOrElse(named.port),
-      proxyJump = if hops.length > 1 then Some(hops.init.mkString(",")) else named.proxyJump
+      proxyJump = if hops.length > 1 then Some(hops.init.mkString(",")) else named.proxyJump,
     }
     val listener = TcpListener.bind("127.0.0.1", 0).mapErr(e -> Local(e))?
     val localPort = listener.port()
@@ -154,7 +160,7 @@ class SshConfig private (private val entries: Vector[Entry], val path: string)
       host: string,
       port: int,
       listener: TcpListener,
-      ready: Channel[Result[unit, SshError]]
+      ready: Channel[Result[unit, SshError]],
   )
     val js = connectHost(jump, options, depth) match
       Ok(s) -> s
@@ -195,11 +201,20 @@ object SshConfig
     parse(text, file, fs.parent(file).getOrElse("."))
 
   // The configuration `text` holds, read as the file `file`, a relative `Include` read from `dir`.
-  parse(text: string, file: string = "ssh_config", dir: string = ".") -> Result[SshConfig, SshError] =
+  parse(
+      text: string,
+      file: string = "ssh_config",
+      dir: string = ".",
+  ) -> Result[SshConfig, SshError] =
     Ok(SshConfig(parsed(text, file, dir, 0)?, file))
 
 // The entries of `text`, the file `file`, `depth` includes deep.
-private parsed(text: string, file: string, dir: string, depth: int) -> Result[Vector[Entry], SshError]
+private parsed(
+    text: string,
+    file: string,
+    dir: string,
+    depth: int,
+) -> Result[Vector[Entry], SshError]
   val out = Buffer[Entry]()
   var n = 0
   for line in text.lines
@@ -215,7 +230,8 @@ private parsed(text: string, file: string, dir: string, depth: int) -> Result[Ve
         out.addOne(MatchBlock(criteria(args, file, n)?))
       elif keyword == "include"
         if args.isEmpty then return Err(Config(file, n, "Include needs a file"))
-        if depth >= MaxIncludeDepth then return Err(Config(file, n, s"Include nests more than $MaxIncludeDepth deep"))
+        if depth >= MaxIncludeDepth
+          return Err(Config(file, n, s"Include nests more than $MaxIncludeDepth deep"))
         for a in args
           val pattern = homeExpanded(a)
           for f in fs.glob(if fs.isAbsolute(pattern) then pattern else fs.join(dir, pattern))
@@ -260,13 +276,19 @@ private tokens(line: string, file: string, n: int) -> Result[Vector[string], Ssh
 private isBlank(c: char) -> bool = c == ' ' or c == '\t' or c == '\r'
 
 // `Ok` where the keyword's arguments are ones the package can use.
-private checked(keyword: string, args: Vector[string], file: string, n: int) -> Result[unit, SshError]
+private checked(
+    keyword: string,
+    args: Vector[string],
+    file: string,
+    n: int,
+) -> Result[unit, SshError]
   val used = [
-    "hostname", "user", "port", "identityfile", "proxyjump", "stricthostkeychecking", "userknownhostsfile",
-    "connecttimeout", "serveraliveinterval", "identitiesonly"
+    "hostname", "user", "port", "identityfile", "proxyjump", "stricthostkeychecking",
+    "userknownhostsfile", "connecttimeout", "serveraliveinterval", "identitiesonly"
   ]
   if not used.contains(keyword) then return Ok(())
-  if args.isEmpty then return Err(Config(file, n, s"${args.length} arguments to $keyword: it needs one"))
+  if args.isEmpty
+    return Err(Config(file, n, s"${args.length} arguments to $keyword: it needs one"))
   if keyword == "port"
     args(0).toIntOption match
       Some(p) if 1 <= p <= 65535 -> ()
@@ -278,7 +300,11 @@ private checked(keyword: string, args: Vector[string], file: string, n: int) -> 
   if keyword == "stricthostkeychecking"
     val v = args(0).toLower
     if not ["yes", "no", "ask", "accept-new", "off"].contains(v)
-      return Err(Config(file, n, s"StrictHostKeyChecking ${args(0)} is not yes, no, ask, accept-new or off"))
+      return Err(Config(
+        file,
+        n,
+        s"StrictHostKeyChecking ${args(0)} is not yes, no, ask, accept-new or off",
+      ))
   if keyword == "identitiesonly" and not ["yes", "no"].contains(args(0).toLower)
     return Err(Config(file, n, s"IdentitiesOnly ${args(0)} is not yes or no"))
   Ok(())
@@ -333,8 +359,10 @@ private class Resolving(val alias: string, val localUser: string)
     elif keyword == "stricthostkeychecking" and strict.isEmpty then strict = Some(v.toLower)
     elif keyword == "userknownhostsfile" and knownHosts.isEmpty then knownHosts = Some(v)
     elif keyword == "connecttimeout" and connectTimeout.isEmpty then connectTimeout = Some(v.toInt)
-    elif keyword == "serveraliveinterval" and aliveInterval.isEmpty then aliveInterval = Some(v.toInt)
-    elif keyword == "identitiesonly" and identitiesOnly.isEmpty then identitiesOnly = Some(v.toLower == "yes")
+    elif keyword == "serveraliveinterval" and aliveInterval.isEmpty
+      aliveInterval = Some(v.toInt)
+    elif keyword == "identitiesonly" and identitiesOnly.isEmpty
+      identitiesOnly = Some(v.toLower == "yes")
 
   // What was set, the defaults filled in and the paths expanded.
   finished(file: string) -> Result[HostConfig, SshError]
@@ -349,21 +377,19 @@ private class Resolving(val alias: string, val localUser: string)
       Some(k) -> Some(expand(k)?)
       None -> None
     val keys = strict.map(s -> if s == "yes" or s == "ask" then Strict else AcceptNew)
-    Ok(
-      HostConfig(
-        alias,
-        name,
-        who,
-        at,
-        files.toVector,
-        proxyJump.filter(j -> j.toLower != "none"),
-        keys,
-        known,
-        connectTimeout.filter(s -> s > 0).map(s -> s.seconds),
-        aliveInterval.filter(s -> s > 0).map(s -> s.seconds),
-        identitiesOnly.getOrElse(false)
-      )
-    )
+    Ok(HostConfig(
+      alias,
+      name,
+      who,
+      at,
+      files.toVector,
+      proxyJump.filter(j -> j.toLower != "none"),
+      keys,
+      known,
+      connectTimeout.filter(s -> s > 0).map(s -> s.seconds),
+      aliveInterval.filter(s -> s > 0).map(s -> s.seconds),
+      identitiesOnly.getOrElse(false),
+    ))
 
 // Applies `entries` to `r`, those that apply only where `active` says.
 private applyEntries(entries: Vector[Entry], active: bool, r: Resolving)
@@ -425,7 +451,7 @@ private homeExpanded(p: string) -> string
 // A `HostName` with `%h` read as the alias and `%%` as `%`.
 private percentHost(
     h: string,
-    alias: string
+    alias: string,
 ) -> string = h.replace("%%", "\u0000").replace("%h", alias).replace("\u0000", "%")
 
 // A path with its `%` tokens read: `%d` the home directory, `%h` the host name, `%n` the alias, `%r`
@@ -437,7 +463,7 @@ private percentPath(
     remote: string,
     local: string,
     port: int,
-    file: string
+    file: string,
 ) -> Result[string, SshError]
   if not p.contains("%") then return Ok(p)
   val cs = p.chars
@@ -469,7 +495,10 @@ private localUser() -> string = process.env("USER").getOrElse("")
 
 // The user, host and port of a jump host written `[user@]host[:port]`, `[address]:port` for an IPv6
 // address, or `ssh://[user@]host[:port]`.
-private jumpTarget(spec: string, file: string) -> Result[(Option[string], string, Option[int]), SshError]
+private jumpTarget(spec: string, file: string) -> Result[
+  (Option[string], string, Option[int]),
+  SshError,
+]
   val bare = spec.stripPrefix("ssh://")
   val at = bare.lastIndexOf('@')
   val user = if at > 0 then Some(bare.slice(0, at)) else None

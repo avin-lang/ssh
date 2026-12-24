@@ -61,7 +61,7 @@ private families() -> Vector[KeyFamily] = [
   KeyFamily(knownKeyEcdsa256, ["ecdsa-sha2-nistp256"]),
   KeyFamily(knownKeyEcdsa384, ["ecdsa-sha2-nistp384"]),
   KeyFamily(knownKeyEcdsa521, ["ecdsa-sha2-nistp521"]),
-  KeyFamily(knownKeyRsa, ["rsa-sha2-512", "rsa-sha2-256"])
+  KeyFamily(knownKeyRsa, ["rsa-sha2-512", "rsa-sha2-256"]),
 ]
 
 // The host key algorithms of every family, those of the families `listed` answers true for first,
@@ -95,7 +95,12 @@ hostKeyAlgorithms(host: string, port: int, knownHosts: string) -> Result[Vector[
 // The host key algorithms for `host` at `port` by the known-hosts file at `path`, read through `raw`.
 // A family is listed where checking a key of its type that no line holds is a mismatch: libssh2 answers
 // a mismatch exactly where the host has a line with a key of that type.
-private algorithmsFor(raw: RawSession, host: string, port: int, path: string) -> Result[Vector[string], SshError]
+private algorithmsFor(
+    raw: RawSession,
+    host: string,
+    port: int,
+    path: string,
+) -> Result[Vector[string], SshError]
   if not fs.exists(path) then return Ok(ordered(_ -> false))
   val list = raw.knownHosts() match
     Some(l) -> l
@@ -109,7 +114,9 @@ private algorithmsFor(raw: RawSession, host: string, port: int, path: string) ->
   for f in families()
     val found = list.check(host, port, probe, knownHostTypePlain | knownHostKeyRaw | f.mask)
     if found == checkMismatch then listed.addOne(f.mask)
-    else if found != checkNotFound then return Err(KnownHosts(path, "libssh2 could not check the host against it"))
+    else
+      if found != checkNotFound
+        return Err(KnownHosts(path, "libssh2 could not check the host against it"))
   Ok(ordered(f -> listed.contains(f.mask)))
 
 // The name a known-hosts file gives the host at `port`: the host alone at 22, `[host]:port` elsewhere.
@@ -122,7 +129,7 @@ private verifyHostKey(
     host: string,
     port: int,
     policy: HostKeys,
-    path: string
+    path: string,
 ) -> Result[unit, SshError]
   val (view, length, kind) = raw.hostKey()
   val key = view match
@@ -131,9 +138,11 @@ private verifyHostKey(
   val fingerprint = raw.hostKeyHash(hashSha256) match
     Some(v) -> fingerprintOf(v.copy())
     None -> return Err(Handshake("the server's host key could not be hashed"))
-  if length != long(key.length) then return Err(Handshake("the server's host key could not be read"))
+  if length != long(key.length)
+    return Err(Handshake("the server's host key could not be read"))
   policy match
-    Pinned(expected) -> if expected == fingerprint then Ok(()) else Err(UnexpectedHostKey(expected, fingerprint))
+    Pinned(expected) ->
+      if expected == fingerprint then Ok(()) else Err(UnexpectedHostKey(expected, fingerprint))
     _ ->
       val list = raw.knownHosts() match
         Some(l) -> l
@@ -146,21 +155,31 @@ private verifyHostKey(
         host,
         port,
         key,
-        knownHostTypePlain | knownHostKeyRaw | keyMask(kind)
+        knownHostTypePlain | knownHostKeyRaw | keyMask(kind),
       ) else checkNotFound
       if found == checkMatch then return Ok(())
       if found == checkMismatch then return Err(ChangedHostKey(host, port, fingerprint))
-      if found != checkNotFound then return Err(KnownHosts(path, "libssh2 could not check the host against it"))
+      if found != checkNotFound
+        return Err(KnownHosts(path, "libssh2 could not check the host against it"))
       policy match
         AcceptNew -> added(path, host, port, kind, key)
         _ -> Err(UnknownHostKey(host, port, fingerprint))
 
 // Adds the line for the host's key to the end of the known-hosts file, making the file and its
 // directory where they do not exist.
-private added(path: string, host: string, port: int, kind: int, key: Array[byte]) -> Result[unit, SshError]
+private added(
+    path: string,
+    host: string,
+    port: int,
+    kind: int,
+    key: Array[byte],
+) -> Result[unit, SshError]
   val name = keyName(kind) match
     Some(n) -> n
-    None -> return Err(KnownHosts(path, s"the server's key is of a type ($kind) a known-hosts line cannot name"))
+    None -> return Err(KnownHosts(
+      path,
+      s"the server's key is of a type ($kind) a known-hosts line cannot name",
+    ))
   val slash = lastSlash(path)
   if slash > 0 and not fs.exists(path.slice(0, slash))
     fs.createDirAll(path.slice(0, slash)).mapErr(e -> KnownHosts(path, e.message))?

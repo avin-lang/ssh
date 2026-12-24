@@ -117,7 +117,10 @@ class Sftp private (private val link: Link, private val raw: RawSftp): io.Close
   mkdir(path: string, mode: int = 0o755) -> Result[unit, SshError]
     usable()?
     noNul(path, "remote path")?
-    val rc = link.retrying("make a remote directory", () -> raw.mkdir(path, long(path.byteLength), long(mode)))?
+    val rc = link.retrying(
+      "make a remote directory",
+      () -> raw.mkdir(path, long(path.byteLength), long(mode)),
+    )?
     if rc != 0 then Err(link.sftpFailure(raw, rc, path, "make the directory")) else Ok(())
 
   // Removes the remote file `path`.
@@ -131,7 +134,8 @@ class Sftp private (private val link: Link, private val raw: RawSftp): io.Close
   removeDir(path: string) -> Result[unit, SshError]
     usable()?
     noNul(path, "remote path")?
-    val rc = link.retrying("remove a remote directory", () -> raw.rmdir(path, long(path.byteLength)))?
+    val rc =
+      link.retrying("remove a remote directory", () -> raw.rmdir(path, long(path.byteLength)))?
     if rc != 0 then Err(link.sftpFailure(raw, rc, path, "remove the directory")) else Ok(())
 
   // Ends the subsystem, telling the server, at most the session's `closeTimeout`. Closing again does

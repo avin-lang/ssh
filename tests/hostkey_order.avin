@@ -7,7 +7,8 @@ import avin.fs
 
 import dev.avinlang.ssh.{KnownHosts, hostKeyAlgorithms}
 
-private val ed25519 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMFERpU21HmPAoX1Rx5q9nRU+1HkHxgCqRRVwq71DOvD"
+private val ed25519 =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMFERpU21HmPAoX1Rx5q9nRU+1HkHxgCqRRVwq71DOvD"
 
 private val ecdsa256 =
   "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBBmyg1LF/E9L1mhoiHfM8Qgu7yUXOPgoaWoon5LeKPsXgx3QRyIoJWATTjuNUpwHVwxyFQFrbvIs9Ie9l7b4Tb0="
@@ -20,7 +21,10 @@ private val rsa =
 
 // OpenSSH's default order, which a host the file does not list is asked in.
 private val defaultOrder =
-  ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+  [
+    "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+    "rsa-sha2-512", "rsa-sha2-256"
+  ]
 
 // The order for `host` at `port` by a known-hosts file holding `text`.
 orderFor(text: string, host: string = "web1", port: int = 22) -> Vector[string]
@@ -43,11 +47,17 @@ ed25519Only()
 ecdsaOnly()
   assertEq(
     orderFor(s"web1 $ecdsa256\n"),
-    ["ecdsa-sha2-nistp256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+    [
+      "ecdsa-sha2-nistp256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+      "rsa-sha2-512", "rsa-sha2-256"
+    ],
   )
   assertEq(
     orderFor(s"web1 $ecdsa384\n"),
-    ["ecdsa-sha2-nistp384", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+    [
+      "ecdsa-sha2-nistp384", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp521",
+      "rsa-sha2-512", "rsa-sha2-256"
+    ],
   )
 
 @test("a host listed with Ed25519 and ECDSA keys is asked for both first, in the default order")
@@ -57,22 +67,34 @@ both()
   assertEq(orderFor(s"web1 $ed25519\nweb1 $ecdsa256\n"), expected)
   assertEq(
     orderFor(s"web1 $ecdsa384\nweb1 $ecdsa256\n"),
-    ["ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ssh-ed25519", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+    [
+      "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ssh-ed25519", "ecdsa-sha2-nistp521",
+      "rsa-sha2-512", "rsa-sha2-256"
+    ],
   )
 
 @test("a host listed with an RSA key is asked for RSA signed with SHA-2 first")
 rsaOnly()
   assertEq(
     orderFor(s"web1 $rsa\n"),
-    ["rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+    [
+      "rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
+      "ecdsa-sha2-nistp521"
+    ],
   )
 
 @test("a host at another port is looked up as [host]:port")
 otherPort()
   val ecdsaFirst =
-    ["ecdsa-sha2-nistp256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+    [
+      "ecdsa-sha2-nistp256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+      "rsa-sha2-512", "rsa-sha2-256"
+    ]
   val rsaFirst =
-    ["rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+    [
+      "rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
+      "ecdsa-sha2-nistp521"
+    ]
   assertEq(orderFor(s"[web1]:2222 $ecdsa256\n", port = 2222), ecdsaFirst)
   // The host at 22 is not the host at 2222.
   assertEq(orderFor(s"[web1]:2222 $ecdsa256\n"), defaultOrder)
@@ -83,7 +105,10 @@ otherPort()
   assertEq(orderFor(s"web1 $rsa\n", port = 2222), rsaFirst)
   assertEq(
     orderFor(s"[web1]:2222 $ecdsa256\nweb1 $rsa\n", port = 2222),
-    ["ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+    [
+      "ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp384",
+      "ecdsa-sha2-nistp521"
+    ],
   )
 
 @test("hashed lines are matched by the host they hash")
@@ -94,12 +119,18 @@ hashed()
   val text = s"$web1 $ecdsa256\n$web1At2222 $rsa\n"
   assertEq(
     orderFor(text),
-    ["ecdsa-sha2-nistp256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"]
+    [
+      "ecdsa-sha2-nistp256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+      "rsa-sha2-512", "rsa-sha2-256"
+    ],
   )
   // At 2222 both lines are the host's: `[web1]:2222`'s and the host alone's.
   assertEq(
     orderFor(text, port = 2222),
-    ["ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+    [
+      "ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256", "ssh-ed25519", "ecdsa-sha2-nistp384",
+      "ecdsa-sha2-nistp521"
+    ],
   )
   assertEq(orderFor(s"$web1At2222 $rsa\n", port = 2222)(0), "rsa-sha2-512")
   assertEq(orderFor(s"$web1At2222 $rsa\n"), defaultOrder)
