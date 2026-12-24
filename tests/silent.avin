@@ -1,0 +1,462 @@
+module tests
+
+// A host that goes silent without closing its connection, as one that lost its power or its network
+// does: every wait for it ends once the keepalives have gone unanswered, and closing the session never
+// waits for it. The sessions reach the test server through a relay in this process that goes silent
+// itself, in either way a connection can: nothing comes from the host any more, or it takes nothing
+// either.
+import avin.fs
+import avin.io
+import avin.io.IoError
+import avin.net.{TcpListener, TcpStream}
+import avin.process
+import avin.threads.{Atomic, Scope, scope, sleep, withTimeout}
+import avin.time.{Duration, millis, monotonic, seconds}
+
+import dev.avinlang.ssh.{
+  AcceptNew, Disconnected, Exec, Handshake, Interrupted, Options, Session, SshConfig, SshError
+}
+
+// What a relay does with the bytes it is sent: passes them on; takes what the client sends and loses it
+// all, both ways; takes nothing, so that the client's socket fills up; or takes nothing from the client
+// while it passes on what the host sends.
+val Passing = 0
+
+val Losing = 1
+
+val Stuck = 2
+
+val Deaf = 3
+
+private val Over = 4
+
+// How often the sessions here ask their host for an answer, three times by default.
+private val Often = millis(150)
+
+// More than the client's socket, the relay's and the server's window hold together.
+private val Plenty = 20000000
+
+// The two ways of going silent.
+private val silences = [Losing, Stuck]
+
+// Passes on to `to` what `from` sends, as `state` says, until either ends or the relay is over.
+private carrying(from: () -> Array[byte], to: (Array[byte]) -> bool, up: bool, state: Atomic[int])
+  loop
+    val bytes = from()
+    while state.load() == Stuck or (up and state.load() == Deaf) do sleep(millis(10))
+    if bytes.isEmpty or state.load() == Over then break
+    if state.load() != Losing and not to(bytes) then break
+
+// Joins `near` to the server at `port`, as `state` says.
+private relayed(near: TcpStream, port: int, state: Atomic[int])
+  val far = net(TcpStream.connect("127.0.0.1", port))
+  val (nearIn, nearOut) = near.split()
+  val (farIn, farOut) = far.split()
+  scope(both ->
+    _ = both.spawn(() ->
+      carrying(
+        () -> nearIn.read(65536).getOrElse(Array.empty[byte]()),
+        b -> farOut.write(b).isOk,
+        true,
+        state,
+      )
+      _ = nearIn.close()
+      _ = farOut.close())
+    carrying(
+      () -> farIn.read(65536).getOrElse(Array.empty[byte]()),
+      b -> nearOut.write(b).isOk,
+      false,
+      state,
+    )
+    _ = farIn.close()
+    _ = nearOut.close())
+
+// Runs `body` with the port of a relay to the server at `port`, and what says how the relay behaves.
+throughRelay(port: int, body: (int, Atomic[int]) -> unit)
+  val state = Atomic[int](Passing)
+  scope(sc ->
+    val listener = net(TcpListener.bind("127.0.0.1", 0))
+    val at = listener.port()
+    // How many connections are being relayed.
+    val open = Atomic[int](0)
+    _ = sc.spawn(() -> scope(conns ->
+      loop
+        listener.accept() match
+          Ok(conn) ->
+            open.add(1)
+            _ = conns.spawn(() ->
+              relayed(conn, port, state)
+              open.add(-1))
+          Err(_) -> break))
+    body(at, state)
+    state.store(Over)
+    // Each ends once the session and the server have let go of it, closing what it holds.
+    val until = monotonic() + seconds(2)
+    while open.load() > 0 and monotonic() < until do sleep(millis(10))
+    sc.cancel())
+
+// The options of a session through a relay, whose port the server's known hosts do not list.
+relayOptions(dir: string, keepalive: Option[Duration]) -> Options =
+  Options(
+    hostKeys = AcceptNew,
+    knownHosts = Some(s"$dir/relay_hosts"),
+    connectTimeout = Some(seconds(10)),
+    keepalive = keepalive,
+  )
+
+// What `work` answers, which a host gone silent must not keep waiting: it fails after five seconds.
+private soon[T](what: string, work: () -> T) -> T =
+  withTimeout(seconds(5), _ -> work()).getOrElse(fail(s"$what: still waiting"))
+
+// Closes `s`, which must take no time worth the name.
+private closesAtOnce(what: string, s: Session)
+  val began = monotonic()
+  assert(s.close().isOk)
+  val took = monotonic() - began
+  if took > millis(700) then fail(s"$what: closing took $took")
+
+// Whether `r` is the end of a wait for a host gone silent, noticed when it should be, leaving `s` not
+// open, answering `Interrupted` and closing at once.
+private givenUp[T](what: string, s: Session, work: () -> Result[T, SshError])
+  val began = monotonic()
+  soon(what, work) match
+    Err(Disconnected(_)) -> ()
+    Err(e) -> fail(s"$what: ${e.message}")
+    Ok(_) -> fail(s"$what: it succeeded")
+  val took = monotonic() - began
+  if took < millis(300) or took > seconds(3) then fail(s"$what: it took $took")
+  assert(not s.isOpen)
+  assert(failure(s.run("true")) is Interrupted)
+  closesAtOnce(what, s)
+
+// Runs `work` with a session logged in through a relay, and with the relay to silence.
+private withSession(keepalive: Option[Duration], work: (Session, Atomic[int], int) -> unit)
+  if server() is Some((dir, port, user))
+    for how in silences
+      throughRelay(port, (at, state) ->
+        val s = bounded(dir, at, user, relayOptions(dir, keepalive))
+        work(s, state, how)
+        assert(s.close().isOk))
+
+@test("a silent command whose host goes silent is Disconnected")
+silentCommand() =
+  withSession(Some(Often), (s, state, how) ->
+    val e = made(s.exec("sleep 5"))
+    state.store(how)
+    givenUp(s"next $how", s, () -> e.next()))
+
+@test("a command that prints without end is Disconnected once its host goes silent")
+printingCommand() =
+  withSession(Some(Often), (s, state, how) ->
+    val e = made(s.exec("while :; do echo 0123456789012345678901234567890123456789; sleep 0.01; done"))
+    for _ in 0..<20 do _ = made(e.next())
+    state.store(how)
+    givenUp(s"output $how", s, () ->
+      loop
+        e.next()?
+      Ok(())))
+
+@test("wait, and run, are Disconnected once the host goes silent")
+waitingCommand() =
+  withSession(Some(Often), (s, state, how) ->
+    val e = made(s.exec("exec sh -c 'exec >/dev/null 2>&1 </dev/null; sleep 5'"))
+    assert(made(e.next()).isEmpty)
+    state.store(how)
+    givenUp(s"wait $how", s, () -> e.wait()))
+
+@test("input more than the socket takes is Disconnected once the host goes silent, a packet half sent or not")
+input() =
+  withSession(Some(Often), (s, state, how) ->
+    val e = made(s.exec("cat >/dev/null"))
+    state.store(how)
+    givenUp(s"stdin $how", s, () -> e.stdin(patterned(Plenty))))
+
+@test("opening a channel, for a command, a tunnel or SFTP, is Disconnected once the host goes silent")
+opening()
+  withSession(Some(Often), (s, state, how) ->
+    state.store(how)
+    givenUp(s"exec $how", s, () -> s.exec("true")))
+  withSession(Some(Often), (s, state, how) ->
+    state.store(how)
+    givenUp(s"tunnel $how", s, () -> s.tunnel("127.0.0.1", 1)))
+  withSession(Some(Often), (s, state, how) ->
+    state.store(how)
+    givenUp(s"sftp $how", s, () -> s.sftp()))
+
+@test("a login is Disconnected once the host goes silent after the handshake")
+login()
+  if server() is Some((dir, port, user))
+    for how in silences
+      throughRelay(port, (at, state) ->
+        val s = made(Session.connect("127.0.0.1", at, relayOptions(dir, Some(Often))))
+        state.store(how)
+        givenUp(s"authKey $how", s, () -> s.authKey(user, s"$dir/client")))
+
+@test("a host silent before the handshake is done is Handshake, safe to retry, with no connect timeout")
+handshake()
+  if server() is Some((dir, port, _))
+    for how in silences
+      throughRelay(port, (at, state) ->
+        state.store(how)
+        val options = relayOptions(dir, Some(Often)) with {connectTimeout = None}
+        val e = soon("connect", () -> failure(Session.connect("127.0.0.1", at, options)))
+        assert(e is Handshake(_))
+        assert(e.safeToRetry))
+
+@test("SFTP questions and transfers are Disconnected once the host goes silent, and closing frees them")
+transfers()
+  if server() is Some((dir, _, _))
+    withSession(Some(Often), (s, state, how) ->
+      val f = made(s.sftp())
+      state.store(how)
+      givenUp(s"stat $how", s, () -> f.stat("/"))
+      assert(f.close().isOk))
+    withSession(Some(Often), (s, state, how) ->
+      val f = made(s.sftp())
+      val silenced = Atomic[bool](false)
+      givenUp(s"upload $how", s, () ->
+        f.upload(
+          Silencing(200, () ->
+            if not silenced.swap(true) then state.store(how)),
+          s"$dir/silent_upload",
+        )))
+    withSession(Some(Often), (s, state, how) ->
+      val f = made(s.sftp())
+      givenUp(s"download $how", s, () ->
+        f.download("/dev/zero", SilencingSink(() -> state.store(how)))))
+
+// Takes what it is given, calling `atTenth` at the tenth piece and every one after.
+private class SilencingSink(private val atTenth: () -> unit): io.ByteWriter
+  private var taken = 0
+
+  override write(bytes: Array[byte]) -> Result[unit, IoError]
+    taken += 1
+    if taken >= 10 then atTenth()
+    Ok(())
+
+// Gives `pieces` pieces of 64 KiB, calling `atTenth` as it gives the tenth and every one after.
+private class Silencing(private var pieces: int, private val atTenth: () -> unit): io.Reader
+  private var given = 0
+
+  override read(max: int) -> Result[Array[byte], IoError]
+    if given == pieces then return Ok(Array.empty[byte]())
+    given += 1
+    if given >= 10 then atTenth()
+    Ok(Array.fill(if max < 65536 then max else 65536, byte(7)))
+
+@test("a tunnel's receive and send are Disconnected once the host goes silent")
+tunnels()
+  scope(sc -> withEcho(sc, echo ->
+    withSession(Some(Often), (s, state, how) ->
+      val t = made(s.tunnel("127.0.0.1", echo))
+      state.store(how)
+      givenUp(s"receive $how", s, () -> t.receive()))
+    withSession(Some(Often), (s, state, how) ->
+      val t = made(s.tunnel("127.0.0.1", echo))
+      state.store(how)
+      givenUp(s"send $how", s, () -> t.send(patterned(Plenty))))))
+
+// Runs `work` with a relay's local connection and its client's end.
+private withLocal(work: (TcpStream, TcpStream) -> unit)
+  val listener = net(TcpListener.bind("127.0.0.1", 0))
+  val client = net(TcpStream.connect("127.0.0.1", listener.port()))
+  val conn = net(listener.accept())
+  _ = listener.close()
+  work(conn, client)
+  _ = client.close()
+  _ = conn.close()
+
+@test("a relay is Disconnected once the host goes silent: idle, with bytes to send, its local side sending now and then or not reading")
+relays()
+  scope(sc -> withEcho(sc, echo ->
+    withSession(Some(Often), (s, state, how) -> withLocal((conn, _) ->
+      val t = made(s.tunnel("127.0.0.1", echo))
+      state.store(how)
+      givenUp(s"idle relay $how", s, () -> t.relay(conn))))
+    withSession(Some(Often), (s, state, how) -> withLocal((conn, client) ->
+      val t = made(s.tunnel("127.0.0.1", echo))
+      state.store(how)
+      scope(cs ->
+        _ = cs.spawn(() -> client.write(patterned(Plenty)))
+        givenUp(s"sending relay $how", s, () -> t.relay(conn))
+        cs.cancel())))
+    withSession(Some(Often), (s, state, how) -> withLocal((conn, client) ->
+      val t = made(s.tunnel("127.0.0.1", echo))
+      state.store(how)
+      scope(cs ->
+        _ = cs.spawn(() ->
+          loop
+            _ = client.write("x".utf8)
+            sleep(millis(20)))
+        givenUp(s"chatting relay $how", s, () -> t.relay(conn))
+        cs.cancel())))))
+
+@test("a session through a jump host ends once either host goes silent")
+jumped()
+  if server() is Some((dir, port, user))
+    for how in silences
+      throughRelay(port, (at, state) ->
+        val both = s"  User $user\n  UserKnownHostsFile $dir/relay_hosts\n  StrictHostKeyChecking accept-new\n  IdentityFile $dir/client\n  IdentitiesOnly yes\n"
+        val c = made(SshConfig.parse(s"Host jump\n  HostName 127.0.0.1\n  Port $at\n${both}Host target\n  HostName localhost\n  Port $port\n  ProxyJump jump\n$both"))
+        val s = made(c.connect("target", Options(keepalive = Some(Often))))
+        val e = made(s.exec("sleep 5"))
+        state.store(how)
+        assert(soon("jumped", () -> failure(e.next())) is Disconnected(_))
+        closesAtOnce("jumped", s))
+
+@test("a server that stops reading its socket, its machine alive, is Disconnected with a packet half sent")
+stoppedServer()
+  if server() is Some((dir, port, user))
+    val s = bounded(dir, port, user, testOptions(dir) with {keepalive = Some(Often)})
+    val other = loggedIn(dir, port, user)
+    defer _ = other.close()
+    val pid = made(s.run("echo $PPID")).stdoutText.trim
+    val e = made(s.exec("cat >/dev/null"))
+    assert(made(other.run(s"kill -STOP $pid")).success)
+    givenUp("stopped", s, () -> e.stdin(patterned(Plenty)))
+    assert(made(other.run(s"kill -CONT $pid")).success)
+
+// What is under way on a session when its host goes silent and a deadline cuts the wait off.
+private cutOffs(dir: string) -> Vector[(string, (Session, Atomic[int], int) -> unit)] = [
+  ("next", (s, state, how) ->
+    val e = made(s.exec("sleep 5"))
+    state.store(how)
+    _ = e.next()),
+  ("stdin", (s, state, how) ->
+    val e = made(s.exec("cat >/dev/null"))
+    state.store(how)
+    _ = e.stdin(patterned(Plenty))),
+  ("stdin beside SFTP, a tunnel and other commands", (s, state, how) ->
+    val f = made(s.sftp())
+    _ = made(f.stat("/"))
+    _ = made(s.exec("cat"))
+    _ = made(s.exec("echo unread"))
+    val e = made(s.exec("cat >/dev/null"))
+    state.store(how)
+    _ = e.stdin(patterned(Plenty))),
+  ("upload", (s, state, how) ->
+    val f = made(s.sftp())
+    _ = f.upload(Silencing(400, () -> state.store(how)), s"$dir/silent_upload")),
+  ("exec", (s, state, how) ->
+    state.store(how)
+    _ = s.exec("true")),
+  ("many commands", (s, state, how) ->
+  // Each sends a request, which with the socket full stops part-way: a packet that is no write.
+    state.store(how)
+    loop
+      if s.exec(string.fromUtf8Lossy(Array.fill(30000, byte(97)))).isErr then break),
+]
+
+@test("a session whose wait a deadline cut off, its host silent, closes at once, with keepalives or without")
+closesAfterDeadline()
+  if server() is Some((dir, _, _))
+    for (what, work) in cutOffs(dir)
+      for keepalive in [None, Some(seconds(2))]
+        withSession(keepalive, (s, state, how) ->
+          _ = withTimeout(millis(400), _ -> work(s, state, how))
+          closesAtOnce(s"$what $how", s))
+
+@test("commands, SFTP and tunnels closed one by one after a deadline cut a wait off close at once too")
+closesOneByOne()
+  scope(sc -> withEcho(sc, echo ->
+    withSession(None, (s, state, how) ->
+      val f = made(s.sftp())
+      val t = made(s.tunnel("127.0.0.1", echo))
+      val quiet = made(s.exec("sleep 5"))
+      val e = made(s.exec("cat >/dev/null"))
+      state.store(how)
+      assert(withTimeout(millis(400), _ -> e.stdin(patterned(Plenty))).isEmpty)
+      val began = monotonic()
+      assert(e.close().isOk)
+      assert(quiet.close().isOk)
+      assert(t.close().isOk)
+      assert(f.close().isOk)
+      assert(monotonic() - began < millis(700))
+      closesAtOnce("one by one", s))))
+
+@test("a session with nothing under way closes within its limit though its host is silent")
+closesUntouched()
+  if server() is Some((dir, port, user))
+    for how in silences
+      throughRelay(port, (at, state) ->
+        val s = bounded(dir, at, user, relayOptions(dir, None) with {closeTimeout = millis(300)})
+        val f = made(s.sftp())
+        _ = made(s.exec("sleep 5"))
+        state.store(how)
+        val began = monotonic()
+        assert(s.close().isOk)
+        assert(monotonic() - began < seconds(2)))
+
+@test("sessions cut off and never closed are given back by the collector, which does not wait either")
+collectedSilent()
+  if server() is Some((dir, port, user))
+    for how in silences
+      throughRelay(port, (at, state) ->
+        for _ in 0..<6
+          state.store(Passing)
+          val s = bounded(dir, at, user, relayOptions(dir, None))
+          _ = made(s.sftp())
+          val e = made(s.exec("cat >/dev/null"))
+          state.store(how)
+          assert(withTimeout(millis(200), _ -> e.stdin(patterned(Plenty))).isEmpty)
+        // Enough garbage that the collector runs and gives the sessions back.
+        soon("collecting", () ->
+          for _ in 0..<40 do assert(Array.fill(8000000, byte(1)).length == 8000000)))
+
+// How many descriptors this process has open.
+private descriptors() -> int = local(fs.listDir("/dev/fd")).length
+
+@test("sessions closed after their host went silent leave no descriptor open")
+noDescriptorLeft()
+  if server() is Some((dir, port, user))
+    val before = descriptors()
+    for how in silences
+      throughRelay(port, (at, state) ->
+        for _ in 0..<8
+          state.store(Passing)
+          val s = bounded(dir, at, user, relayOptions(dir, None))
+          val f = made(s.sftp())
+          state.store(how)
+          assert(withTimeout(
+            millis(200),
+            _ -> f.upload(Silencing(400, () -> ()), s"$dir/silent_upload"),
+          ).isEmpty)
+          assert(s.close().isOk))
+    val after = descriptors()
+    // A few are the relays' own, which the collector closes; each of the sixteen sessions had three.
+    if after > before + 6 then fail(s"$before descriptors before, $after after")
+
+// The processor time this process uses while `work` runs, in thousandths of the time that takes.
+busy(work: () -> unit) -> long
+  val began = monotonic()
+  val used = process.cpuTime().total
+  work()
+  (process.cpuTime().total - used).micros * 1000 / (monotonic() - began).micros
+
+@test("waiting for a silent host takes no processor time, with a packet half sent and bytes arriving too")
+idleWaits()
+  withSession(None, (s, state, how) ->
+    val e = made(s.exec("sleep 5"))
+    state.store(how)
+    assert(busy(() -> _ = withTimeout(seconds(1), _ -> e.next())) < 200))
+  if server() is Some((dir, port, user))
+    for keepalive in [None, Some(Often)]
+      throughRelay(port, (at, state) ->
+        val s = bounded(dir, at, user, relayOptions(dir, keepalive))
+        val e = made(s.exec("(while :; do echo out; sleep 0.05; done) & cat >/dev/null"))
+        _ = made(e.next())
+        state.store(Deaf)
+        val input = patterned(Plenty)
+        // The socket fills in the first moments, which are not the wait.
+        val used = Atomic[long](0)
+        val sampler = () ->
+          sleep(millis(500))
+          used.store(busy(() -> sleep(seconds(1))))
+        scope(sc ->
+          val sampling = sc.spawn(sampler)
+          val got = withTimeout(millis(1700), _ -> e.stdin(input))
+          // The host still sends, so it is alive, however little it takes.
+          assert(got.isEmpty)
+          sampling.join())
+        assert(used.load() < 200)
+        closesAtOnce("deaf", s))

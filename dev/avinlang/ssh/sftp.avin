@@ -106,6 +106,7 @@ class Sftp private (private val link: Link, private val subsystem: Subsystem): i
   stat(path: string) -> Result[RemoteFile, SshError]
     usable()?
     noNul(path, "remote path")?
+    val patience = Patience()
     loop
       val (rc, attrs) = subsystem.raw.stat(path, long(path.byteLength), sftpStatFollow)
       if rc == 0
@@ -114,7 +115,7 @@ class Sftp private (private val link: Link, private val subsystem: Subsystem): i
         val modified = if attrs.flags & long(attrTimes) != 0 then attrs.mtime else 0
         return Ok(RemoteFile(size, perms, modified))
       if rc != eagain then return Err(link.sftpFailure(subsystem, rc, path, "stat"))
-      link.awaitSftp(subsystem, path, "read a remote file's attributes", None)?
+      link.awaitSftp(subsystem, path, "read a remote file's attributes", None, patience)?
 
   // Makes the remote directory `path` with the permission bits `mode`. `SftpFailed` where it exists or
   // its parent does not.

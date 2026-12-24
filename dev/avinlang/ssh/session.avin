@@ -20,11 +20,18 @@ data Options(
   hostKeys: HostKeys = Strict,
   // The known-hosts file; `~/.ssh/known_hosts` where `None`.
   knownHosts: Option[string] = None,
-  // How often to send the server a keepalive while the session waits on it, in whole seconds, at
-  // least two; none where `None`.
+  // How often to send the server a keepalive, which asks for an answer, while the session waits on it;
+  // none where `None`. One under a tenth of a second is taken as that. A wait in which nothing comes
+  // from the host for `keepaliveMax` intervals together ends with `Disconnected` (`Handshake` before the
+  // handshake is done), and the session is no longer open. With `None`, a host that vanishes without
+  // closing its connection is noticed only by `timeout`, by a deadline of the calling thread's, or by
+  // the system giving up on bytes it could not deliver.
   keepalive: Option[Duration] = None,
   // How long `close` waits for the server to acknowledge each channel it closes, and the goodbye.
-  closeTimeout: Duration = 5.seconds
+  closeTimeout: Duration = 5.seconds,
+  // How many keepalive intervals together the host may be silent for, at least one. Any byte from it
+  // begins the count again, so a command that prints nothing runs for as long as its host answers.
+  keepaliveMax: int = 3
 )
 
 // What a session does with a command's standard error.
@@ -261,7 +268,7 @@ class Session private (private val link: Link): io.Close
 
   // Closes every command still open, tells the server goodbye and gives the connection back. Closing
   // again does nothing. Waits at most the options' `closeTimeout` for each acknowledgement, and not at
-  // all on a session that was interrupted.
+  // all on a session that was interrupted, whose host fell silent or whose connection was lost.
   override close() -> Result[unit, IoError]
     link.close()
     Ok(())
@@ -288,6 +295,10 @@ private connectThrough(
 ) -> Result[Session, SshError]
   val init = ready()
   if init != 0 then return Err(Failed(init, "libssh2 could not be initialized"))
+  if options.keepalive.exists(d -> d.micros <= 0)
+    return Err(Invalid("a keepalive interval of no time"))
+  if options.keepaliveMax < 1
+    return Err(Invalid(s"a keepaliveMax of ${options.keepaliveMax}, under 1"))
   options.connectTimeout match
     Some(d) if d.micros > 0 -> withTimeout(
       d,
@@ -331,8 +342,7 @@ private opened(
   if pref != 0 then return Err(Failed(pref, "libssh2 took none of the host key algorithms"))
   link.handshake()?
   verifyHostKey(raw, host, port, options.hostKeys, knownHosts)?
-  options.keepalive.foreach(d ->
-    raw.keepaliveConfig(1, if d.micros < 2000000 then 2 else d.micros / 1000000))
+  if options.keepalive.isDefined then raw.keepaliveConfig(1, alwaysDue)
   done = true
   Ok(Session(link))
 

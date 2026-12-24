@@ -1,7 +1,7 @@
 package {
   name = "ssh"
-  version = "0.0.7"
-  description = "An SSH client binding libssh2: sessions over non-blocking sockets that park lightweight threads rather than workers, host keys checked against known_hosts, agent, key and password authentication, commands with streamed output, standard input and exit status, and SFTP transfers"
+  version = "0.0.8"
+  description = "An SSH client binding libssh2: sessions over non-blocking sockets that park lightweight threads rather than workers, host keys checked against known_hosts, agent, key and password authentication, commands with streamed output, standard input and exit status, SFTP transfers, and hosts that go silent noticed"
   avin = "0.0.82"
 }
 

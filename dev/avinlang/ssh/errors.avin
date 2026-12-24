@@ -42,7 +42,8 @@ data SshError
   // A wait for the server lasted longer than the session's timeout. The operation it was part of is
   // left unfinished, so the session is unusable afterwards, as after `Interrupted`.
   TimedOut(operation: string)
-  // The connection was lost: the server closed it, or the socket failed.
+  // The connection was lost: the server closed it, the socket failed, or the host was silent for as many
+  // keepalive intervals as the session's options give it, after which the session is not open.
   Disconnected(reason: string)
   // The session or the command is closed, or the session was closed under the command.
   Closed

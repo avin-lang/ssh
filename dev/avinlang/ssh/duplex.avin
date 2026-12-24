@@ -64,11 +64,13 @@ private class Duplex(
       check: () -> Result[unit, SshError],
   ) -> Result[unit, SshError]
     var at = 0
+    var patience = Patience()
     while at < bytes.length
       val end = if bytes.length - at > WriteChunk then at + WriteChunk else bytes.length
       val n = raw.writeFrom(0, if end - at == bytes.length then bytes else bytes.slice(at, end))
       if n > 0
         at += int(n)
+        patience = Patience()
       elif n < 0 and n != long(eagain)
         return Err(link.failure(int(n), operation))
       elif link.sending
@@ -82,13 +84,14 @@ private class Duplex(
         if rc == 0 then return Err(ended)
         if rc != eagain and rc != invalidState then return Err(link.failure(rc, operation))
         if raw.room() == 0
-          if raw.queued(1) != 0 and (hand.isDefined or heldBytes <= HeldLimit - ChunkSize)
+          if raw.queued() and (hand.isDefined or heldBytes <= HeldLimit - ChunkSize)
+            patience = Patience()
             arrived(operation)?.foreach(chunk -> hold(chunk))
             hand match
               Some(f) -> handOver(f, check)?
               None -> ()
           else
-            link.await(operation)?
+            link.await(operation, patience)?
     Ok(())
 
   // Gives `f` everything held, oldest first.
@@ -107,15 +110,20 @@ private class Duplex(
   // A piece of what libssh2 has already read off the socket. A read may first tell the server it can
   // send more, and is made again until that has gone out whole, since no write could follow it.
   private arrived(operation: string) -> Result[Option[Chunk], SshError]
-    val stream = if single or raw.queued(0) != 0 then 0 else stderrStream
+    var stream = 0
     loop
       val n = raw.readInto(stream, buffer)
       if n > 0
         val bytes = buffer.slice(0, int(n))
         return Ok(Some(if stream == 0 then Stdout(bytes) else Stderr(bytes)))
       if n < 0 and n != long(eagain) then return Err(link.failure(int(n), operation))
-      if n == 0 or not link.sending then return Ok(None)
-      link.await(operation)?
+      if n != 0 and link.sending
+        link.await(operation)?
+      elif single or stream != 0
+        return Ok(None)
+      else
+        // Nothing on standard output, so what was queued is standard error.
+        stream = stderrStream
 
 private bytesOf(chunk: Chunk) -> Array[byte] = chunk match
   Stdout(bytes) -> bytes

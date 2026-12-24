@@ -81,9 +81,6 @@ private val badSocket: int
 @c(const: "LIBSSH2_ERROR_KEYFILE_AUTH_FAILED")
 private val keyfileAuthFailed: int
 
-@c(const: "LIBSSH2_SESSION_BLOCK_INBOUND")
-private val blockInbound: int
-
 @c(const: "LIBSSH2_SESSION_BLOCK_OUTBOUND")
 private val blockOutbound: int
 
@@ -189,15 +186,30 @@ private val modeDirectory: int
 @c(const: "LIBSSH2_SFTP_S_IFREG")
 private val modeRegular: int
 
+// The interval libssh2 is given for its keepalives. It sends one where the interval has passed since the
+// last, by the wall clock, in whole seconds; the package says when one is due itself, by the monotonic
+// clock. libssh2 keeps the interval as a signed `int`, so this one, 2^31, is the least of those, and has
+// always passed, wherever the wall clock is set.
+private val alwaysDue: long = 2147483648
+
 // A session. It holds a descriptor of its own, `dup`ed from the connection's, which its release shuts
-// down before freeing the session, so that `libssh2_session_free`, made blocking to finish its work,
-// meets a socket that answers at once rather than one that could keep it waiting on the server; the
-// release then closes the descriptor. A descriptor it does not yet hold, before the handshake, is the
-// package's to close.
+// down before freeing the session, so that `libssh2_session_free` meets a socket that answers at once,
+// and closes after. A descriptor it does not yet hold, before the handshake, is the package's to close.
+//
+// The release never makes the session blocking. libssh2 sends one packet at a time, and while one is
+// half sent it answers `EAGAIN` to a call with any other without looking at the socket. A channel still
+// open is closed before it is freed, so with a packet half sent `libssh2_session_free` answers `EAGAIN`
+// whatever became of the socket, and in a blocking session makes the call again for ever, since the
+// wait between, on a socket that is shut down, ends at once.
+//
+// libssh2 frees a channel without closing it once it has seen its connection end, and it looks for that
+// in one place that comes before any packet: the banner. So where the session is not freed at once, the
+// release begins a handshake again over a socket whose other end has finished, which reads that end and
+// notes it, and then frees the session. Nothing of it reaches the server.
 @c(
     type: "LIBSSH2_SESSION *",
     holds: "int sock = -1",
-    release: "(sock >= 0 ? shutdown(sock, SHUT_RDWR) : 0, libssh2_session_set_blocking(self, 1), libssh2_session_free(self), sock >= 0 ? close(sock) : 0)",
+    release: "({ int ends[2]; if (sock >= 0) shutdown(sock, SHUT_RDWR); libssh2_session_set_blocking(self, 0); if (libssh2_session_free(self) == LIBSSH2_ERROR_EAGAIN && socketpair(AF_UNIX, SOCK_STREAM, 0, ends) == 0) { shutdown(ends[1], SHUT_WR); libssh2_session_handshake(self, ends[0]); libssh2_session_free(self); close(ends[0]); close(ends[1]); } if (sock >= 0) close(sock); 0; })",
 )
 private class RawSession
   @c("void libssh2_session_set_blocking(LIBSSH2_SESSION *self, int blocking)")
@@ -205,6 +217,11 @@ private class RawSession
 
   @c("int libssh2_session_handshake(LIBSSH2_SESSION *self, libssh2_socket_t sock)", hold: "sock")
   handshake(sock: int) -> Result[unit, int]
+
+  // Begins a handshake again over `sock`, which the session reads and writes from then on and does not
+  // hold: how a session whose connection was cut is moved to a socket of the package's (see `Severed`).
+  @c("int libssh2_session_handshake(LIBSSH2_SESSION *self, libssh2_socket_t sock)")
+  moveTo(sock: int) -> int
 
   @c("int libssh2_session_method_pref(LIBSSH2_SESSION *self, int method_type, const char *prefs)")
   methodPref(methodType: int, prefs: string) -> int
@@ -293,7 +310,7 @@ private sessionInit() -> Option[RawSession]
 
 // A channel of a session. The package sends the protocol's close before giving the handle back, so
 // that the release's `libssh2_channel_free` has nothing left to say to the server and frees it at
-// once; a channel given back still open sends its close, or is freed with its session.
+// once; one that cannot be freed without waiting is left to its session, which frees it with itself.
 @c(
     type: "LIBSSH2_CHANNEL *",
     kept: "session: RawSession",
@@ -337,10 +354,16 @@ private class RawChannel
   @c("int libssh2_channel_eof(LIBSSH2_CHANNEL *self)")
   atEof() -> int
 
-  // Whether data for the channel has been read off the socket and waits in libssh2's queue: standard
-  // output alone where `extended` is 0, standard error too where it is 1.
-  @c("int libssh2_poll_channel_read(LIBSSH2_CHANNEL *self, int extended)")
-  queued(extended: int) -> int
+  // Whether data for the channel, on either stream, has been read off the socket and waits in libssh2's
+  // queue. `libssh2_poll_channel_read` is no use for this: it stops with an error at the first packet
+  // under five bytes, and the answer to a keepalive, one byte that nothing takes, stays in the queue.
+  queued() -> bool
+    val (_, waiting) = windowRead()
+    waiting != 0
+
+  // How many bytes the server may still send on the channel, and how many wait in libssh2's queue.
+  @c("unsigned long libssh2_channel_window_read_ex(LIBSSH2_CHANNEL *self, out unsigned long *read_avail, null unsigned long *window_size_initial)")
+  private windowRead() -> (long, long)
 
   @c("int libssh2_channel_close(LIBSSH2_CHANNEL *self)")
   sendClose() -> int
@@ -471,17 +494,21 @@ private class RawSftp
   @c("int libssh2_sftp_unlink_ex(LIBSSH2_SFTP *self, const char *filename, unsigned int filename_len)")
   unlink(path: string, pathLength: long) -> int
 
-// The channel of an SFTP subsystem, looked at and never written, read or freed: it is the subsystem's.
+// The channel of an SFTP subsystem, looked at and never read or freed: it is the subsystem's.
 @c(type: "LIBSSH2_CHANNEL *", kept: "sftp: RawSftp", release: "(void)self, (void)sftp")
 private class RawSftpChannel
   @c("int libssh2_channel_eof(LIBSSH2_CHANNEL *self)")
   atEof() -> int
 
+  // Writes to the channel, only once the session was moved off its connection (see `Severed`).
+  @c("ssize_t libssh2_channel_write_ex(LIBSSH2_CHANNEL *self, int stream_id, const char *buf, length(buf) size_t buflen)")
+  writeFrom(stream: int, buf: Array[byte]) -> long
+
 // A remote file open through SFTP. libssh2 frees it only in `libssh2_sftp_close_handle`, which talks
 // to the server, so giving the handle back frees nothing: the package closes every file it opens with
 // `closeHandle` (retried while it answers `EAGAIN`; any other answer has freed it) before closing the
-// handle, and a file whose close could not be finished is closed by its session's close, over a
-// connection cut first so that the call fails at once and frees it.
+// handle, and a file whose close could not be finished is closed by its session's close, moved off
+// its connection first so that the call fails at once and frees it.
 @c(type: "LIBSSH2_SFTP_HANDLE *", kept: "sftp: RawSftp", release: "(void)self, (void)sftp")
 private class RawSftpFile
   @c("ssize_t libssh2_sftp_read(LIBSSH2_SFTP_HANDLE *self, char *buffer, length(buffer) size_t buffer_maxlen)")

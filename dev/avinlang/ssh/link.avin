@@ -4,7 +4,7 @@ module dev.avinlang.ssh
 // state that says whether it may still be used. Only this module sees it.
 import avin.net.ByteStream
 import avin.threads.withTimeout
-import avin.time.{Duration, monotonic}
+import avin.time.{Duration, monotonic, now}
 
 // The SFTP status of a connection lost, which a client gives itself: no server sends it.
 private val sftpLost = 7
@@ -14,8 +14,19 @@ private class Subsystem(val raw: RawSftp, private val channel: Option[RawSftpCha
   // Whether the server has ended the subsystem, everything it sent having been read.
   ended -> bool = channel.exists(c -> c.atEof() != 0)
 
+  // Writes `bytes` to the channel, only to finish a packet as the session closes.
+  write(bytes: Array[byte]) -> long = channel.map(c -> c.writeFrom(0, bytes)).getOrElse(0)
+
 // The remote file `path`, open through `subsystem`.
 private class RemoteHandle(val raw: RawSftpFile, val subsystem: Subsystem, val path: string)
+
+// Until when the waits for one answer may last, on the monotonic clock; `None` before the first of them,
+// after bytes moved, and where the options give no `timeout`.
+private class Patience
+  var until: Option[Duration] = None
+
+// More bytes than the answer to a keepalive takes, whatever the cipher.
+private val AnswerSize = 128
 
 private class Link(
     val raw: RawSession,
@@ -41,13 +52,22 @@ private class Link(
   val tunnels = Buffer[RawChannel]()
   // The channels whose close is sent, waiting for the server's.
   val closing = Buffer[RawChannel]()
-  // Whether the connection was cut, after which every libssh2 call fails at once.
-  var cut = false
+  // Whether a call found the connection lost: nothing more can be said to the server.
+  private var lost = false
+  // The socket the session was moved to as it closed, if it was, given back after the session is freed.
+  private var moved: Option[Severed] = None
+  // The count of the intervals the host was silent in, where the options ask for keepalives.
+  private val silence = silenceFor(options)
+  // How many bytes waited unread when the last interval ended.
+  private var unread = 0
   // The user the server was asked about, and the methods it offers that user.
   var offered: Option[(string, Vector[string])] = None
 
   // Whether the session can be used: open, and no operation of it stopped part-way.
   isOpen -> bool = not closed and not interrupted and not waiting
+
+  // Whether nothing more can be said to the server, so that closing says nothing.
+  private dead -> bool = interrupted or lost
 
   // `Ok` where the session can be used, checking first that it belongs to the code running.
   usable() -> Result[unit, SshError]
@@ -78,7 +98,10 @@ private class Link(
           if code != eagain then return Err(failure(code, "shake hands with the server") match
             Handshake(reason) -> Handshake(reason)
             other -> Handshake(other.message))
-          await("shake hands with the server")?
+          await("shake hands with the server") match
+            Ok(_) -> ()
+            Err(Disconnected(reason)) -> return Err(Handshake(reason))
+            Err(e) -> return Err(e)
 
   // Gives everything back at once, with nothing said to the server: for a session that failed before
   // it was handed out, or whose thread was cancelled while making it.
@@ -89,46 +112,77 @@ private class Link(
     if not holdsSocket then _ = closeRaw(socket.fd)
 
   // Closes every remote file, SFTP subsystem and command still open, says goodbye to the server unless
-  // the session was interrupted, and gives the session back. What could not be closed the protocol's
-  // way is given back over the connection cut first, so that libssh2 frees it without waiting.
+  // the session was interrupted or its connection lost, and gives the session back. What could not be
+  // closed the protocol's way is freed with nothing said and no wait.
   close()
     if closed then return
     noteCancelled()
     closed = true
     for f in files.toArray() do _ = closeFile(f)
     for s in sftps.toArray() do endSftp(s)
-    if interrupted then cutConnection()
+    if dead then freeSftp()
     val open = channels.toArray()
     channels.clear()
     for ch in open do retire(ch)
-    if not interrupted and holdsSocket
+    if not dead and holdsSocket
       _ = within(
         "disconnect",
         options.closeTimeout,
         () -> raw.disconnect(disconnectByApplication, "closed by the client", ""),
       )
-    if files.nonEmpty or closing.nonEmpty
-      cutConnection()
-      for f in files.toArray()
-        _ = f.raw.closeHandle()
-        _ = f.raw.close()
-      files.clear()
-      for ch in closing.toArray() do _ = ch.close()
-      closing.clear()
-    for s in sftps.toArray() do _ = s.raw.close()
-    sftps.clear()
+    freeSftp()
+    for ch in closing.toArray() do _ = ch.close()
+    closing.clear()
     _ = raw.close()
+    moved.foreach(m -> m.release())
 
-  // Shuts the connection down and makes the session blocking, so that every libssh2 call made after
-  // fails at once with the socket's error, freeing what it would have freed on success.
-  cutConnection()
-    if cut or not holdsSocket then return
-    cut = true
-    _ = shutdownRaw(socket.fd, shutBoth)
-    raw.setBlocking(1)
+  // Frees the remote files and SFTP subsystems still open, with nothing said to the server. libssh2
+  // frees neither whole with the session: a file is freed only once its close was sent, and answered or
+  // failed, and a subsystem's record as its channel closes. So the connection is shut down and the
+  // session moved to a socket that takes what is sent and answers with the end, over which both fail at
+  // once. A packet left half sent has to go out first, and only the call that began it can send the
+  // rest: where that was a write on a channel, another write there does. Where it was any other, the
+  // subsystem's channel is freed without being closed, which leaks its record, a few hundred bytes.
+  private freeSftp()
+    if files.isEmpty and sftps.isEmpty then return
+    if moved.isEmpty
+      _ = shutdownRaw(socket.fd, shutBoth)
+      moved = severed()
+      moved match
+        Some(m) ->
+          _ = raw.moveTo(m.near)
+          m.finish()
+        None -> ()
+      // Of a packet already begun this sends the rest, whatever these bytes are; a new one is refused,
+      // since the write reads the end of the connection first.
+      val filler = Array.fill(32768, byte(0))
+      for ch in channels.toArray() do _ = finished(() -> ch.writeFrom(0, filler) != long(eagain))
+      for s in sftps.toArray() do _ = finished(() -> s.write(filler) != long(eagain))
+    for f in files.toArray()
+      free(() -> f.raw.closeHandle() != eagain)
+      _ = f.raw.close()
+    files.clear()
+    for s in sftps.toArray()
+      free(() -> s.raw.shutdown() != eagain)
+      _ = s.raw.close()
+    sftps.clear()
+
+  // Calls `step`, which answers whether it is done, until it is, taking off the socket the session was
+  // moved to what it writes there; `false` where it stops short though there is room.
+  private finished(step: () -> bool) -> bool
+    loop
+      if step() then return true
+      if not moved.exists(m -> m.drain()) then return false
+
+  // `finished`, and where it stops short, again once libssh2 has noted the end of the connection.
+  private free(step: () -> bool)
+    if finished(step) then return
+    moved.foreach(m -> _ = raw.moveTo(m.near))
+    _ = finished(step)
 
   // A new SFTP subsystem on the session.
   sftp() -> Result[Subsystem, SshError]
+    val patience = Patience()
     loop
       raw.sftpInit() match
         Some(started) ->
@@ -138,12 +192,12 @@ private class Link(
         None ->
           val code = raw.lastErrno()
           if code != eagain then return Err(failure(code, "start SFTP"))
-          await("start SFTP")?
+          await("start SFTP", patience)?
 
   // Closes the SFTP subsystem `s` the protocol's way, where the session can still talk and no file is
   // left open: libssh2 frees it then. One left open is freed with the session.
   endSftp(s: Subsystem)
-    if interrupted or waiting or files.nonEmpty then return
+    if dead or waiting or files.nonEmpty then return
     val rc = within("close SFTP", options.closeTimeout, () -> s.raw.shutdown())
     if rc.isOk
       sftps.filterInPlace(x -> x !== s)
@@ -151,6 +205,7 @@ private class Link(
 
   // Opens `path` through `s` with the SFTP open `flags`, made with `mode` where it is created.
   openFile(s: Subsystem, path: string, flags: int, mode: int) -> Result[RemoteHandle, SshError]
+    val patience = Patience()
     loop
       s.raw.open(path, long(path.byteLength), long(flags), long(mode), sftpOpenFile) match
         Some(opened) ->
@@ -160,13 +215,13 @@ private class Link(
         None ->
           val code = raw.lastErrno()
           if code != eagain then return Err(sftpFailure(s, code, path, "open"))
-          awaitSftp(s, path, "open a remote file", None)?
+          awaitSftp(s, path, "open a remote file", None, patience)?
 
   // Closes the remote file `f` the protocol's way, where the session can still talk, at most the
   // options' `closeTimeout`: `Ok` with what the close answered once libssh2 has freed it. A file whose
   // close was cut off, or whose subsystem has ended, stays listed, for the session's close to free.
   closeFile(f: RemoteHandle) -> Result[int, SshError]
-    if interrupted or waiting then return Err(Interrupted)
+    if dead or waiting then return Err(Interrupted)
     val deadline = monotonic() + options.closeTimeout
     loop
       val rc = f.raw.closeHandle()
@@ -185,10 +240,11 @@ private class Link(
       path: string,
       operation: string,
       deadline: Option[Duration],
+      patience: Patience = Patience(),
   ) -> Result[unit, SshError]
     if not sending and s.ended
       return Err(SftpFailed(path, sftpLost, sftpStatusWords(sftpLost)))
-    if deadline.isDefined then awaitUntil(operation, deadline) else await(operation)
+    if deadline.isDefined then awaitUntil(operation, deadline) else await(operation, patience)
 
   // `retrying` for an SFTP call of `s` on `path`.
   retryingSftp(
@@ -197,10 +253,11 @@ private class Link(
       operation: string,
       step: () -> long,
   ) -> Result[long, SshError]
+    val patience = Patience()
     loop
       val rc = step()
       if rc != long(eagain) then return Ok(rc)
-      awaitSftp(s, path, operation, None)?
+      awaitSftp(s, path, operation, None, patience)?
 
   // The error an SFTP call on `path` answering `code` stands for: the server's own status where the
   // server refused it.
@@ -212,16 +269,18 @@ private class Link(
 
   // A new channel, for a command.
   channel() -> Result[RawChannel, SshError]
+    val patience = Patience()
     loop
       raw.openChannel("session", 7, long(windowDefault), long(packetDefault), 0) match
         Some(ch) -> return Ok(ch)
         None ->
           val code = raw.lastErrno()
           if code != eagain then return Err(failure(code, "open a channel"))
-          await("open a channel")?
+          await("open a channel", patience)?
 
   // A new `direct-tcpip` channel, to `host` at `port` as the server sees them.
   tunnel(host: string, port: int) -> Result[RawChannel, SshError]
+    val patience = Patience()
     loop
       raw.directTcpip(host, port, "127.0.0.1", 0) match
         Some(ch) ->
@@ -230,7 +289,7 @@ private class Link(
         None ->
           val code = raw.lastErrno()
           if code != eagain then return Err(failure(code, s"open a tunnel to $host:$port"))
-          await(s"open a tunnel to $host:$port")?
+          await(s"open a tunnel to $host:$port", patience)?
 
   // Closes `ch` the protocol's way, where the session can still talk, and gives it back; a command
   // whose output has not ended is sent `TERM` first, since a closed channel alone stops only a command
@@ -239,10 +298,10 @@ private class Link(
   retire(ch: RawChannel)
     val isTunnel = tunnels.exists(t -> t === ch)
     if isTunnel then tunnels.filterInPlace(t -> t !== ch)
-    if not interrupted and not waiting
+    if not dead and not waiting
       if not isTunnel and ch.atEof() == 0
         _ = within("signal the command", options.closeTimeout, () -> ch.signal("TERM", 4))
-      if not interrupted and not closeSent(ch) then return
+      if not dead and not closeSent(ch) then return
     _ = ch.close()
 
   // Sends `ch` the protocol's close, waiting while libssh2 is still writing it, at most the options'
@@ -262,7 +321,7 @@ private class Link(
 
   // Gives back the channels on `closing` whose server's close has arrived.
   sweep()
-    if closing.isEmpty or interrupted or waiting then return
+    if closing.isEmpty or dead or waiting then return
     for ch in closing.toArray()
       if ch.sendClose() != eagain
         closing.filterInPlace(c -> c !== ch)
@@ -295,10 +354,11 @@ private class Link(
   // Calls `step` until it answers anything but `EAGAIN`, waiting on the socket between, and answers
   // what it answered then.
   retrying(operation: string, step: () -> int) -> Result[int, SshError]
+    val patience = Patience()
     loop
       val rc = step()
       if rc != eagain then return Ok(rc)
-      await(operation)?
+      await(operation, patience)?
 
   // `retrying`, waiting at most `limit` in all.
   within(operation: string, limit: Duration, step: () -> int) -> Result[int, SshError]
@@ -309,13 +369,21 @@ private class Link(
       awaitUntil(operation, Some(deadline))?
 
   // Waits, after a call answered `EAGAIN`, for the socket to be ready as libssh2 asks, at most the
-  // options' `timeout`.
-  await(operation: string) -> Result[unit, SshError] =
-    awaitUntil(operation, options.timeout.map(d -> monotonic() + d))
+  // options' `timeout`. The waits that make one call again share a `patience`, whose time does not begin
+  // anew where all that came is as small as the answer to a keepalive: the host is there, and what was
+  // waited for is not.
+  await(operation: string, patience: Patience = Patience()) -> Result[unit, SshError]
+    if patience.until.isEmpty then patience.until = options.timeout.map(d -> monotonic() + d)
+    val writing = sending
+    awaitUntil(operation, patience.until)?
+    if writing or silence.isEmpty or socket.holdsOver(AnswerSize) then patience.until = None
+    Ok(())
 
   // Waits for the socket until `deadline` on the monotonic clock, where there is one, sending
-  // keepalives as they fall due meanwhile: `TimedOut` where the deadline passes first, which leaves the
-  // session interrupted.
+  // keepalives as they fall due meanwhile: `TimedOut` where the deadline passes first, `Disconnected`
+  // where the host is given up, and either leaves the session interrupted. While part of a packet is
+  // still to go out, only room for more of it ends the wait: libssh2 reads nothing before it has gone,
+  // so bytes that arrived meanwhile would end the wait at once, over and over.
   awaitUntil(operation: string, deadline: Option[Duration]) -> Result[unit, SshError]
     loop
       var limit = Duration(0)
@@ -325,22 +393,54 @@ private class Link(
         return Err(TimedOut(operation))
       keptAlive(operation)?.foreach(due -> if limit.micros <= 0 or due < limit then limit = due)
       waiting = true
-      val ready = socket.wait(raw.blockDirections(), limit)
+      val ready = socket.wait(sending, limit)
       waiting = false
-      if ready then return Ok(())
+      if ready
+        silence.foreach(s ->
+          s.heard()
+          s.leaves())
+        return Ok(())
 
-  // Sends a keepalive where one is due, and answers how long until the next is; `None` where the
-  // options ask for none, or part of a packet is still to go out, which says as much to the server as
-  // a keepalive would. One is sent only while the socket takes bytes: libssh2 has no way to finish a
-  // keepalive that went out in part, and nothing else could be sent after it.
+  // Ends the interval that has run out, if one has, and begins the next by asking the host for an
+  // answer; answers how long until that one ends, `None` where the options ask for no keepalives.
+  // `Disconnected` where the host has been silent for as many intervals as the options give it.
   private keptAlive(operation: string) -> Result[Option[Duration], SshError]
-    if options.keepalive.isEmpty or not holdsSocket or sending then return Ok(None)
-    if not socket.writable() then return Ok(Some(Duration(1000000)))
-    val (rc, next) = raw.keepaliveSend()
+    val s = silence match
+      Some(counted) -> counted
+      None -> return Ok(None)
+    val at = monotonic()
+    val left = s.remaining(at)
+    if left.isDefined then return Ok(left)
+    if stirred() then s.heard()
+    val wall = now().epochMicros
+    if s.ended(at, wall)
+      interrupted = true
+      return Err(Disconnected(s"nothing came from the host in ${s.most} keepalive intervals of ${s.interval}"))
+    s.begin(at, wall)
+    ask(operation)?
+    Ok(Some(s.interval))
+
+  // Whether the host has shown itself since the last interval ended, by what the socket says now: more
+  // has arrived from it, or it takes more of a packet half sent. A relay whose local side does not read
+  // leaves what arrives unread, and a host whose bytes have filled the socket can send no answer, so with
+  // much unread and nothing half sent it is not called silent.
+  private stirred() -> bool
+    val before = unread
+    unread = socket.unread()
+    unread > before or (if sending then socket.writable() else unread >= UnreadUsual)
+
+  // Sends a keepalive, which asks for an answer. None is sent where the host owes an answer already, to
+  // the handshake or a login, before which the protocol allows none; nor where part of a packet is still
+  // to go out, or the socket takes no bytes: libssh2 has no way to finish a keepalive that went out in
+  // part, and nothing else could be sent after it. The interval counts all the same.
+  private ask(operation: string) -> Result[unit, SshError]
+    if not holdsSocket or not raw.authenticated() or sending or not socket.writable()
+      return Ok(())
+    val (rc, _) = raw.keepaliveSend()
     if rc < 0 and rc != eagain
       interrupted = true
       return Err(failure(rc, operation))
-    Ok(Some(Duration(long(if next < 1 then 1 else next) * 1000000)))
+    Ok(())
 
   // Waits, with no limit, until `local` can be read where `read` says, or written where `write` says,
   // or the session's socket is ready as libssh2 last asked where `host` says: a relay's wait. It
@@ -359,13 +459,18 @@ private class Link(
       Some(d) -> _ = withTimeout(d, _ -> socket.waitWith(local, read, write, toHost))
       None -> socket.waitWith(local, read, write, toHost)
     waiting = false
+    silence.foreach(s ->
+      if toHost == 1 and socket.readable() or toHost == 2 and socket.writable() then s.heard()
+      s.leaves())
     Ok(())
 
   // The error libssh2's `code` stands for, in its own words where it has them.
   failure(code: int, operation: string) -> SshError
     val (_, words) = raw.lastError(0)
     val reason = words.getOrElse("")
-    errorOf(code, if reason.isEmpty then operation else reason)
+    val e = errorOf(code, if reason.isEmpty then operation else reason)
+    if e is Disconnected(_) then lost = true
+    e
 
   // The error a refused login answers.
   authFailure(code: int, method: string, keyPath: string) -> SshError

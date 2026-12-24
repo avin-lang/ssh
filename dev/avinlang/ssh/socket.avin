@@ -1,8 +1,8 @@
 module dev.avinlang.ssh
 
 // The session's socket, and the waits on it. libssh2 runs non-blocking: a call that would wait answers
-// `EAGAIN`, `libssh2_session_block_directions` says whether it waits to read, to write or both, and
-// the thread waits for that in a `select` on the descriptor. The runtime's poller watches it, so a
+// `EAGAIN`, `libssh2_session_block_directions` says whether part of a packet waits to go out, and the
+// thread waits to write it, or else to read, in a `select` on the descriptor. The runtime's poller watches it, so a
 // lightweight thread parks and its worker runs other threads meanwhile; the wait is a cancellation
 // point, so a `withTimeout` or `withDeadline` around the work, or the cancellation of its scope, ends it.
 import avin.c.Errno
@@ -34,6 +34,38 @@ private shutdownRaw(fd: int, how: int) -> int
 @c(const: "SHUT_RDWR")
 private val shutBoth: int
 
+@c(const: "SHUT_WR")
+private val shutWrite: int
+
+@c(
+    "int socketpair(int domain, int type, int protocol, out int *ends)",
+    array: "ends",
+    length: "2",
+    errno,
+)
+private socketPairRaw(domain: int, kind: int, protocol: int) -> Result[Array[int], Errno]
+
+@c(const: "AF_UNIX")
+private val unixDomain: int
+
+@c(const: "SOCK_STREAM")
+private val streamSocket: int
+
+@c("ssize_t recv(int socket, void *buffer, length(buffer) size_t length, int flags)")
+private receiveRaw(socket: int, buffer: Array[byte], flags: int) -> long
+
+@c(const: "MSG_PEEK")
+private val peeking: int
+
+@c(const: "MSG_DONTWAIT")
+private val withoutWaiting: int
+
+// The most `Socket.unread` counts.
+private val UnreadLimit = 1048576
+
+// How much of that it looks for first, more than waits on most sockets.
+private val UnreadUsual = 16384
+
 // The descriptor a session reads and writes, its own: `dup`ed from the connection's, so that it stays
 // open whatever becomes of the connection's handle, and closed by the session's release.
 private class Socket(val fd: int): Readiness, Writability
@@ -46,6 +78,19 @@ private class Socket(val fd: int): Readiness, Writability
   override writable() -> bool = polled(pollOut)
 
   override writabilityDescriptor() -> int = fd
+
+  // How many bytes have arrived and wait to be read, `UnreadLimit` for that many or more, none of them
+  // taken; zero where the other end has finished or failed.
+  unread() -> int
+    val n = peeked(UnreadUsual)
+    if n < UnreadUsual then n else peeked(UnreadLimit)
+
+  // Whether more than `n` bytes have arrived and wait to be read.
+  holdsOver(n: int) -> bool = peeked(n + 1) > n
+
+  private peeked(most: int) -> int
+    val n = receiveRaw(fd, Array.fill(most, byte(0)), peeking | withoutWaiting)
+    if n < 0 then 0 else int(n)
 
   // Whether the descriptor is ready for `events` without waiting. A descriptor `poll` cannot look at is
   // ready, so that the libssh2 call made next reports why.
@@ -102,19 +147,11 @@ private class Socket(val fd: int): Readiness, Writability
       select
         self.writable() -> ()
 
-  // Waits until the socket is ready the way libssh2 last asked, `directions` holding its
-  // `LIBSSH2_SESSION_BLOCK_*` bits (reading where it holds neither), at most `limit` where it is
-  // positive: `true` once ready, `false` where the time ran out first.
-  wait(directions: int, limit: Duration) -> bool
-    val inbound = directions & blockInbound != 0 or directions & blockOutbound == 0
-    val outbound = directions & blockOutbound != 0
+  // Waits until the socket can be written where `outbound` says, or else read, at most `limit` where it
+  // is positive: `true` once ready, `false` where the time ran out first.
+  wait(outbound: bool, limit: Duration) -> bool
     if limit.micros > 0
-      if inbound and outbound
-        select
-          self.readable() -> true
-          self.writable() -> true
-          after limit -> false
-      elif outbound
+      if outbound
         select
           self.writable() -> true
           after limit -> false
@@ -122,13 +159,34 @@ private class Socket(val fd: int): Readiness, Writability
         select
           self.readable() -> true
           after limit -> false
-    elif inbound and outbound
-      select
-        self.readable() -> true
-        self.writable() -> true
     elif outbound
       select
         self.writable() -> true
     else
       select
         self.readable() -> true
+
+// The two ends of a connection to nobody: a session is moved to `near`, and `far` takes what it writes
+// there and, having finished sending, answers every read with the end.
+private class Severed(val near: int, private val far: int)
+  // Takes what was written to `near`, and answers whether there was any.
+  drain() -> bool
+    val into = Array.fill(65536, byte(0))
+    var any = false
+    while receiveRaw(far, into, withoutWaiting) > 0
+      any = true
+    any
+
+  // Has every read of `near` answer the end from now on.
+  finish()
+    _ = shutdownRaw(far, shutWrite)
+
+  // Gives both ends back, once the session is freed.
+  release()
+    _ = closeRaw(near)
+    _ = closeRaw(far)
+
+// The two ends, or `None` where the process may open no more descriptors.
+private severed() -> Option[Severed] = socketPairRaw(unixDomain, streamSocket, 0) match
+  Ok(ends) -> Some(Severed(ends(0), ends(1)))
+  Err(_) -> None

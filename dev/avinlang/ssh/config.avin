@@ -56,18 +56,21 @@ data HostConfig(
   // `ServerAliveInterval`, where it is set and not 0.
   keepalive: Option[Duration],
   // `IdentitiesOnly yes`: log in with the identity files alone, never the agent.
-  identitiesOnly: bool = false
+  identitiesOnly: bool = false,
+  // `ServerAliveCountMax`, where it is set, 0 read as 1.
+  keepaliveMax: Option[int] = None
 )
 
 impl HostConfig
   // `base` with what the configuration sets in its place: the host-key policy, the known-hosts file,
-  // the connect timeout and the keepalive. The rest of `base` is kept.
+  // the connect timeout, the keepalive interval and count. The rest of `base` is kept.
   options(base: Options = Options()) -> Options =
     base with {
       connectTimeout = if connectTimeout.isDefined then connectTimeout else base.connectTimeout,
       hostKeys = hostKeys.getOrElse(base.hostKeys),
       knownHosts = if knownHosts.isDefined then knownHosts else base.knownHosts,
       keepalive = if keepalive.isDefined then keepalive else base.keepalive,
+      keepaliveMax = keepaliveMax.getOrElse(base.keepaliveMax),
     }
 
 // An SSH configuration, read from `~/.ssh/config` by `load`, from a file by `read`, or from text by
@@ -284,7 +287,8 @@ private checked(
 ) -> Result[unit, SshError]
   val used = [
     "hostname", "user", "port", "identityfile", "proxyjump", "stricthostkeychecking",
-    "userknownhostsfile", "connecttimeout", "serveraliveinterval", "identitiesonly"
+    "userknownhostsfile", "connecttimeout", "serveraliveinterval", "serveralivecountmax",
+    "identitiesonly"
   ]
   if not used.contains(keyword) then return Ok(())
   if args.isEmpty
@@ -297,6 +301,10 @@ private checked(
     args(0).toIntOption match
       Some(s) if s >= 0 -> ()
       _ -> return Err(Config(file, n, s"$keyword ${args(0)} is not a number of seconds"))
+  if keyword == "serveralivecountmax"
+    args(0).toIntOption match
+      Some(c) if c >= 0 -> ()
+      _ -> return Err(Config(file, n, s"ServerAliveCountMax ${args(0)} is not a count"))
   if keyword == "stricthostkeychecking"
     val v = args(0).toLower
     if not ["yes", "no", "ask", "accept-new", "off"].contains(v)
@@ -340,6 +348,7 @@ private class Resolving(val alias: string, val localUser: string)
   var knownHosts: Option[string] = None
   var connectTimeout: Option[int] = None
   var aliveInterval: Option[int] = None
+  var aliveCountMax: Option[int] = None
   var identitiesOnly: Option[bool] = None
 
   // The host name as set so far, else the alias, lower case: what `Match host` fits.
@@ -361,6 +370,8 @@ private class Resolving(val alias: string, val localUser: string)
     elif keyword == "connecttimeout" and connectTimeout.isEmpty then connectTimeout = Some(v.toInt)
     elif keyword == "serveraliveinterval" and aliveInterval.isEmpty
       aliveInterval = Some(v.toInt)
+    elif keyword == "serveralivecountmax" and aliveCountMax.isEmpty
+      aliveCountMax = Some(v.toInt)
     elif keyword == "identitiesonly" and identitiesOnly.isEmpty
       identitiesOnly = Some(v.toLower == "yes")
 
@@ -389,6 +400,7 @@ private class Resolving(val alias: string, val localUser: string)
       connectTimeout.filter(s -> s > 0).map(s -> s.seconds),
       aliveInterval.filter(s -> s > 0).map(s -> s.seconds),
       identitiesOnly.getOrElse(false),
+      aliveCountMax.map(c -> if c < 1 then 1 else c),
     ))
 
 // Applies `entries` to `r`, those that apply only where `active` says.

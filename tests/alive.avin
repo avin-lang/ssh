@@ -1,0 +1,148 @@
+module tests
+
+// A host that is alive however little it says is never given up: a silent command runs for as long as it
+// likes, a program may leave its session alone between two uses, and a relay may have nothing to carry
+// or a local side that does not read. And how many intervals of silence are given is the options' to say.
+import avin.net.{TcpListener, TcpStream}
+import avin.threads.{scope, sleep, withTimeout}
+import avin.time.{millis, monotonic, seconds}
+import dev.avinlang.ssh.{Disconnected, Exited, Invalid, Session, TimedOut}
+
+@test("a silent command on a living host outlasts any number of intervals, one allowed and three")
+silentButAlive()
+  if server() is Some((dir, port, user))
+    for most in [1, 3]
+      val s = bounded(
+        dir,
+        port,
+        user,
+        testOptions(dir) with {keepalive = Some(millis(200)), keepaliveMax = most},
+      )
+      val e = made(s.exec("sleep 2; exit 4"))
+      assert(made(e.wait()) is Exited(4))
+      _ = e.close()
+      assert(s.close().isOk)
+
+@test("once a keepalive was answered, a wait still takes no processor time and still ends at the session's timeout")
+answeredAndWaiting()
+  if server() is Some((dir, port, user))
+    val s = bounded(
+      dir,
+      port,
+      user,
+      testOptions(dir) with {keepalive = Some(millis(100)), timeout = Some(seconds(2))},
+    )
+    val e = made(s.exec("cat; sleep 9"))
+    val began = monotonic()
+    assert(busy(() -> assert(failure(e.next()) is TimedOut(_))) < 200)
+    assert(monotonic() - began < seconds(4))
+    assert(s.close().isOk)
+    // Input a command never reads waits for the command, whatever the host answers meanwhile.
+    val s2 = bounded(
+      dir,
+      port,
+      user,
+      testOptions(dir) with {keepalive = Some(millis(100)), timeout = Some(seconds(1))},
+    )
+    val unread = made(s2.exec("sleep 9"))
+    assert(failure(unread.stdin(patterned(5000000))) is TimedOut(_))
+    assert(monotonic() - began < seconds(7))
+    assert(s2.close().isOk)
+
+@test("output on both streams is told apart, and kept while input waits, after keepalives were answered")
+streamsAfterAnswers()
+  if server() is Some((dir, port, user))
+    val s = bounded(dir, port, user, testOptions(dir) with {keepalive = Some(millis(100))})
+    defer _ = s.close()
+    val input = patterned(5000000)
+    val e = made(s.exec("sleep 1; echo out; echo err >&2; sleep 1; cat | wc -c"))
+    made(e.stdin(input))
+    made(e.closeStdin())
+    val (out, err) = drained(e)
+    assertEq(out.split('\n').map(l -> l.trim), ["out", "5000000", ""])
+    assertEq(err, "err\n")
+
+@test("an interval of a few milliseconds is taken as a tenth of a second, and a living host answers in it")
+shortInterval()
+  if server() is Some((dir, port, user))
+    val s = bounded(dir, port, user, testOptions(dir) with {keepalive = Some(millis(3))})
+    defer _ = s.close()
+    assert(made(s.run("sleep 1.5")).success)
+
+@test("the time between two uses of a session is not its host's silence")
+leftAlone()
+  if server() is Some((dir, port, user))
+    val s = bounded(
+      dir,
+      port,
+      user,
+      testOptions(dir) with {keepalive = Some(millis(100)), keepaliveMax = 1},
+    )
+    defer _ = s.close()
+    for pause in [50, 150, 400, 1500]
+      assert(made(s.run("true")).success)
+      // Longer than every interval the host is given; a long one is what a machine asleep looks like.
+      sleep(pause.millis)
+      assert(made(s.run("sleep 0.3")).success)
+
+@test("a host is given as many intervals of silence as keepaliveMax says")
+asManyAsAsked()
+  if server() is Some((dir, port, user))
+    for (most, least, limit) in [(1, 100, 1200), (8, 1500, 4000)]
+      throughRelay(port, (at, state) ->
+        val s = bounded(
+          dir,
+          at,
+          user,
+          relayOptions(dir, Some(millis(200))) with {keepaliveMax = most},
+        )
+        val e = made(s.exec("sleep 9"))
+        state.store(Losing)
+        val began = monotonic()
+        withTimeout(seconds(6), _ -> failure(e.next())) match
+          Some(Disconnected(reason)) -> assert(reason.contains(s"$most keepalive"))
+          other -> fail(s"$most: $other")
+        val took = monotonic() - began
+        assert(least.millis <= took <= limit.millis)
+        assert(s.close().isOk))
+
+@test("a relay whose local side does not read for a while goes on, its host alive")
+pausedRelay()
+  if server() is Some((dir, port, user))
+    val size = 12582912
+    scope(sc -> withEcho(sc, echo ->
+      val s = bounded(dir, port, user, testOptions(dir) with {keepalive = Some(millis(150))})
+      defer _ = s.close()
+      val listener = net(TcpListener.bind("127.0.0.1", 0))
+      val at = listener.port()
+      val client = sc.spawn(() ->
+        val (r, w) = net(TcpStream.connect("127.0.0.1", at)).split()
+        scope(cs ->
+          val writer = cs.spawn(() ->
+            _ = w.write(patterned(size))
+            _ = w.close()
+            ())
+          sleep(seconds(2))
+          val all = net(r.readAll())
+          writer.join()
+          _ = r.close()
+          joins(all, [patterned(size)])))
+      val conn = net(listener.accept())
+      _ = listener.close()
+      val t = made(s.tunnel("127.0.0.1", echo))
+      assertEq(made(t.relay(conn)), (long(size), long(size)))
+      _ = conn.close()
+      assert(client.join())
+      _ = t.close()))
+
+@test("keepaliveMax under 1 and a keepalive of no time are Invalid, before anything is connected")
+invalidOptions()
+  if server() is Some((dir, port, _))
+    val options = testOptions(dir)
+    for bad in [
+      options with {keepaliveMax = 0},
+      options with {keepaliveMax = -1, keepalive = Some(seconds(1))},
+      options with {keepalive = Some(seconds(0))},
+      options with {keepalive = Some(seconds(-1))},
+    ]
+      assert(failure(Session.connect("127.0.0.1", port, bad)) is Invalid(_))

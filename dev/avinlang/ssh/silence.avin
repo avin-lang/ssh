@@ -1,0 +1,67 @@
+module dev.avinlang.ssh
+
+// How a session notices a host that has gone: the time it waits is cut into intervals, each begun by
+// asking the host for an answer, and the intervals in which nothing came are counted. Time is counted
+// only while the session waits, so neither a program busy with something else nor a machine asleep
+// makes a host look gone.
+import avin.time.{Duration, millis, seconds}
+
+// The shortest interval there is: one shorter would take the time an answer needs for silence.
+private val LeastInterval = millis(100)
+
+// How late the end of an interval may be noticed for the interval still to count, where the interval
+// itself is shorter.
+private val LateEnough = seconds(1)
+
+// The count for a session with `options`, `None` where they ask for no keepalives.
+private silenceFor(options: Options) -> Option[Silence] =
+  options.keepalive.map(d -> Silence(d, options.keepaliveMax))
+
+// The intervals of a session that asks for keepalives every `every`, and gives its host up after `most`
+// of them in a row without a sign of it.
+private class Silence(every: Duration, val most: int)
+  val interval = if every < LeastInterval then LeastInterval else every
+  // When the interval under way ends, on the monotonic clock; `None` before the first.
+  private var due: Option[Duration] = None
+  // When it began, on the wall clock, in microseconds.
+  private var began: long = 0
+  // How many intervals in a row, just before this one, were silent.
+  private var missed = 0
+  // Whether the host has shown itself in the interval under way.
+  private var shown = false
+  // Whether a wait has ended in it, after which libssh2 may have read an answer unseen.
+  private var left = false
+
+  // Notes that the host sent something, or took something.
+  heard() = shown = true
+
+  // Notes that a wait has ended and its operation goes on.
+  leaves() = left = true
+
+  // How long the interval under way still lasts at `now`, or `None` where it has ended, or none has
+  // begun.
+  remaining(now: Duration) -> Option[Duration] = due match
+    Some(at) if now < at -> Some(at - now)
+    _ -> None
+
+  // Ends the interval under way at `now`, the wall clock standing at `wall`, and answers whether the
+  // host is to be given up. An interval noticed long after its end was spent asleep, or outside a wait,
+  // and says nothing about the host, so the count begins again. One silent interval alone is not enough
+  // where a wait ended within it, since the host's answer may have been read then.
+  ended(now: Duration, wall: long) -> bool
+    val at = due match
+      Some(d) -> d
+      None -> return false
+    val grace = if interval < LateEnough then LateEnough else interval
+    if shown or now - at > grace or wall - began > (interval + grace).micros
+      missed = 0
+      return false
+    missed += 1
+    missed >= most and (missed > 1 or not left)
+
+  // Begins an interval at `now`, the wall clock standing at `wall`.
+  begin(now: Duration, wall: long)
+    due = Some(now + interval)
+    began = wall
+    shown = false
+    left = false

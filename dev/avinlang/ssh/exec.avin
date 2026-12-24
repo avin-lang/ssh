@@ -77,6 +77,7 @@ class Exec private (
     usable()?
     if duplex.holds then return Ok(duplex.next())
     val buffer = duplex.buffer
+    val patience = Patience()
     loop
       if not outDone
         val n = raw.readInto(0, buffer)
@@ -96,8 +97,8 @@ class Exec private (
       // Reading one stream reads the socket, and may leave the other's data, or the end, in libssh2's
       // queue rather than on the socket: waiting on the socket then would wait for nothing. A read that
       // stopped with its word to the server half sent waits for the socket to take the rest.
-      if link.sending or (raw.queued(1) == 0 and raw.atEof() == 0)
-        link.await("read the command's output")?
+      if link.sending or (not raw.queued() and raw.atEof() == 0)
+        link.await("read the command's output", patience)?
 
   // Sends all of `bytes` to the command's standard input.
   //

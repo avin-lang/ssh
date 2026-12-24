@@ -32,9 +32,10 @@ home() -> string = process.homeDir().getOrElse("")
 @test("every keyword the package uses is read")
 everyKeyword()
   val h = hostIn(
-    "Host web\n  HostName web.example.com\n  User deploy\n  Port 2222\n  IdentityFile /keys/a\n  IdentityFile /keys/b\n  ProxyJump bastion\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile /keys/known\n  ConnectTimeout 7\n  ServerAliveInterval 15\n  IdentitiesOnly yes\n",
+    "Host web\n  HostName web.example.com\n  User deploy\n  Port 2222\n  IdentityFile /keys/a\n  IdentityFile /keys/b\n  ProxyJump bastion\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile /keys/known\n  ConnectTimeout 7\n  ServerAliveInterval 15\n  ServerAliveCountMax 5\n  IdentitiesOnly yes\n",
     "web",
   )
+  assertEq(h.keepaliveMax, Some(5))
   assertEq(h.alias, "web")
   assertEq(h.hostName, "web.example.com")
   assertEq(h.user, "deploy")
@@ -59,6 +60,7 @@ defaults()
   assertEq(h.knownHosts, None)
   assertEq(h.connectTimeout, None)
   assertEq(h.keepalive, None)
+  assertEq(h.keepaliveMax, None)
   assert(not h.identitiesOnly)
   assert(failure(parsedConfig("").host("")) is dev.avinlang.ssh.Invalid(_))
   // The configuration from no text at all.
@@ -246,6 +248,11 @@ badValues()
   assertEq(refusal("Port 65536\n").0, 1)
   assertEq(refusal("\n\nConnectTimeout soon\n").0, 3)
   assertEq(refusal("ServerAliveInterval -1\n").0, 1)
+  assertEq(refusal("ServerAliveCountMax -1\n"), (1, "ServerAliveCountMax -1 is not a count"))
+  assertEq(refusal("ServerAliveCountMax few\n").0, 1)
+  assertEq(refusal("ServerAliveCountMax\n").0, 1)
+  // The first that applies wins, and none is one, the soonest there is.
+  assertEq(hostIn("ServerAliveCountMax 0\nServerAliveCountMax 9\n", "x").keepaliveMax, Some(1))
   assertEq(refusal("IdentitiesOnly maybe\n").0, 1)
   assertEq(refusal("Host\n").0, 1)
   assertEq(refusal("User\n").0, 1)
@@ -273,7 +280,7 @@ missingConfig()
 @test("options take the configuration's settings in place of the base's, keeping the rest")
 optionsFrom()
   val h = hostIn(
-    "ConnectTimeout 4\nServerAliveInterval 20\nStrictHostKeyChecking accept-new\nUserKnownHostsFile /k/known\n",
+    "ConnectTimeout 4\nServerAliveInterval 20\nServerAliveCountMax 7\nStrictHostKeyChecking accept-new\nUserKnownHostsFile /k/known\n",
     "x",
   )
   val base =
@@ -281,6 +288,8 @@ optionsFrom()
   val o = h.options(base)
   assertEq(o.connectTimeout, Some(4.seconds))
   assertEq(o.keepalive, Some(20.seconds))
+  assertEq(o.keepaliveMax, 7)
+  assertEq(hostIn("", "x").options(Options(keepaliveMax = 4)).keepaliveMax, 4)
   assert(o.hostKeys is AcceptNew)
   assertEq(o.knownHosts, Some("/k/known"))
   assertEq(o.timeout, Some(30.seconds))

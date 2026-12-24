@@ -46,6 +46,7 @@ class Tunnel private (
     if duplex.holds then return Ok(duplex.nextBytes(max))
     if ended then return Ok(Array.empty[byte]())
     val into = if max >= TunnelChunk then duplex.buffer else Array.fill(max, byte(0))
+    val patience = Patience()
     loop
       val n = raw.readInto(0, into)
       if n > 0 then return Ok(into.slice(0, int(n)))
@@ -55,8 +56,8 @@ class Tunnel private (
       if n != long(eagain) then return Err(link.failure(int(n), "read from the tunnel"))
       // Bytes read off the socket for this channel by another's read wait in libssh2's queue. A read that
       // stopped with its word to the server half sent waits for the socket to take the rest.
-      if link.sending or (raw.queued(0) == 0 and raw.atEof() == 0)
-        link.await("read from the tunnel")?
+      if link.sending or (not raw.queued() and raw.atEof() == 0)
+        link.await("read from the tunnel", patience)?
 
   // Up to `max` bytes, as `receive`, for an `io.Reader`.
   override read(max: int) -> Result[Array[byte], IoError] =
@@ -200,7 +201,7 @@ class Tunnel private (
       if not progress
         // Bytes for the tunnel already read off the socket wait in libssh2's queue.
         val queued = unfinished.isEmpty and localAt == toLocal.length and not ended and
-          (raw.queued(0) != 0 or raw.atEof() != 0)
+          (raw.queued() or raw.atEof() != 0)
         if not queued
           val wantsHost = unfinished.isDefined
             or hostBlocked

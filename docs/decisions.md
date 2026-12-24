@@ -6,9 +6,10 @@ delegation. Entries marked **Review with the user** are the debatable ones.
 ## libssh2 runs non-blocking, and every wait is a `select` on the session's descriptor
 
 Every session is set non-blocking. A call that would wait answers `LIBSSH2_ERROR_EAGAIN`; the package
-asks `libssh2_session_block_directions` which way libssh2 waits and waits for that in a `select`
-with a `readable()` arm, a `writable()` arm or both, over a small `Readiness`/`Writability` of its
-own on the descriptor (`poll` with a zero timeout says whether it is ready now). The runtime's poller
+asks `libssh2_session_block_directions` whether part of a packet waits to go out, and waits in a
+`select` with a `writable()` arm where it does and a `readable()` arm where it does not, over a small
+`Readiness`/`Writability` of its own on the descriptor (`poll` with a zero timeout says whether it is
+ready now). The runtime's poller
 watches the descriptor, so a lightweight thread parks without holding its worker, the wait is a
 cancellation point (a `withTimeout`, `withDeadline` or a cancelled scope ends it), and an `after`
 arm carries the session's own timeout and the keepalive's next due time. *Alternatives*: blocking
@@ -19,9 +20,9 @@ workers, and nothing could cancel a wait); shelling out to `ssh` (the user chose
 
 `Session.connect` makes the connection with `TcpStream.connect` (so name lookup and connecting are
 the runtime's, cancellable), `dup`s its descriptor, and closes the stream at once. The session
-`holds:` the duplicate from the handshake on, and its release shuts it down, frees the session
-blocking, and closes it: a socket already shut down answers at once, so `libssh2_session_free` can
-never wait on a silent server inside a finalizer. *Alternatives*: keeping the `TcpStream` open beside
+`holds:` the duplicate from the handshake on, and its release shuts it down, frees the session without
+ever making it blocking, and closes it, so a finalizer never waits on a silent server (see "Closing
+never waits for a host that has gone"). *Alternatives*: keeping the `TcpStream` open beside
 the session (two owners of one socket; the stream's finalizer and the session's release in either
 order); handing libssh2 the stream's own descriptor (closed under it by the stream, and its number
 reused). **Review with the user**: the release says nothing to the server; `close()` is where the
@@ -129,9 +130,9 @@ libssh2 frees an SFTP file handle only in `libssh2_sftp_close_handle`, which tal
 an SFTP subsystem's state goes with its channel when the session is freed. So neither handle's release
 frees anything: every transfer closes its file the protocol's way (at most `closeTimeout`), and a file
 whose close was cut off, by a timeout or a cancellation, stays on the session's list. The session's
-`close` then shuts the socket down and makes libssh2 blocking before closing it, so the call fails at
-once and frees the file; an SFTP subsystem left open is freed with the session. The same cut makes
-an interrupted session's channels free at once rather than wait. *Alternatives*: closing the handle in
+`close` then shuts the socket down and moves the session to one that answers at once, so the call fails
+and frees the file, and the subsystem after it (see "Closing never waits for a host that has gone"). A
+session collected with a file open leaks that file's record, as before. *Alternatives*: closing the handle in
 the release (a finalizer that waits on the server, or one that cannot finish non-blocking and leaks);
 freeing nothing until the session is collected (a closed session would leak its interrupted files).
 
@@ -305,3 +306,61 @@ A subsystem that ends before it has said its version (a server whose SFTP progra
 seen: libssh2 keeps the channel to itself until then. `Session.sftp` waits as long as the session's
 `timeout` there. *Alternatives*: a second thread to read (a session belongs to one); an error with the
 number of bytes sent, for the caller to read and go on (every caller would write the same loop).
+
+## A host silent for `keepaliveMax` keepalive intervals is given up
+
+**Proposed** (2026-12-24, branch `silent-host`). A host that loses its power or its network closes
+nothing, and a wait for it never ended: keepalives went out, and nothing counted the answers. The time a
+session waits is now cut into intervals of `keepalive`, each begun by a keepalive that asks for an
+answer; an answer of failure, which OpenSSH gives, is one. After `keepaliveMax` intervals together, 3 by
+default, in which not one byte came, the wait is `Disconnected`, the session is no longer open, and
+closing it says nothing.
+
+- **Intervals are counted, not time.** One counts only if the session was waiting as it ended. An
+  interval noticed more than its own length late (a second, for a shorter one), or longer by the wall
+  clock than by the monotonic one, was spent asleep or on something else, and the count begins again. So
+  a laptop's lid closed for an hour ends nothing, and setting the clock does no more than begin the count
+  again. The package keeps the schedule itself; libssh2's own is by the wall clock, in whole seconds.
+- **With a packet half sent, no keepalive can go out**, and the interval counts unless the socket took
+  bytes or more arrived. So a server that is stopped, its machine alive, is given up too.
+- **In the handshake and a login no keepalive goes out**, since the protocol allows none before the login
+  is accepted and some servers drop a client that sends one; the host owes an answer there anyway. A
+  login that takes the server longer than all the intervals is given up.
+- **In the handshake the error is `Handshake`**, as every other failure there is, safe to retry.
+- **A relay whose local side does not read** leaves what arrives in the socket; more there is a sign of
+  the host, and with 16 KiB there the host is not called silent, since it may have no room to answer in.
+- **With `keepaliveMax = 1` a second silent interval is asked for** where a wait ended within the first,
+  since the answer may have been read then, which libssh2 does not say.
+- **An interval under a tenth of a second is taken as that**, and none, or less, is `Invalid`: one
+  shorter than the time to the host and back would end sessions with hosts that are well.
+- **With `keepalive = None` nothing is counted.** `timeout`, a deadline, or the system giving up bytes it
+  could not deliver, are then all that end a wait.
+
+*Alternatives*: the system's own TCP keepalives (their number and pace are set differently on each
+system, and they do not run while bytes wait to go out); a deadline since the last byte (a machine
+asleep, or a program busy elsewhere, would look like a silent host). **Review with the user**: whether
+`keepalive` should be on by default.
+
+## Closing never waits for a host that has gone
+
+**Proposed** (2026-12-24, branch `silent-host`). Closing used to make libssh2 blocking over a socket
+already shut down, taking every call to fail at once there. One does not. libssh2 sends one packet at a
+time, and while one is half sent it answers `EAGAIN` to a call that would send another without looking
+at the socket. Freeing a channel sends its end and its close first; so with a write half sent it was
+`EAGAIN` for ever, and a blocking session polls the socket, which is ready, being shut down, and calls
+again. The session is therefore never blocking, and what libssh2 cannot free that way is freed by
+moving the session to a socket of the package's own, one end of a pair whose other end has finished:
+
+- libssh2 frees a channel without a word once it has read the end of its connection, and it reads for
+  that, before any packet, in the handshake. The session's release begins a handshake again on that
+  socket where the session was not freed at once.
+- `close()` moves the session before that where SFTP is open, since libssh2 frees a remote file, and a
+  subsystem's record, only as it closes them. The half-sent write is finished into the pair, and they
+  close.
+
+What can be left behind is an SFTP subsystem's record, a few hundred bytes, where the packet half sent
+was something other than a write (a request, a window's opening); and, in a process that can open no
+more descriptors, the session itself. Neither is used again. A session whose connection was found lost
+closes at once too, saying nothing. *Alternatives*: leaving the whole session behind (a program that
+keeps hundreds of connections for months meets many hosts that vanish); freeing its memory through an
+allocator of the package's own (a good deal of C, and the ciphers' memory is not the session's).

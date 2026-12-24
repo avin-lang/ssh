@@ -24,7 +24,7 @@ Name it in your package's `avin.hocon`:
 
 ```hocon
 dependencies {
-  ssh { git = "github.com/avin-lang/ssh", version = "0.0.7" }
+  ssh { git = "github.com/avin-lang/ssh", version = "0.0.8" }
 }
 ```
 
@@ -188,6 +188,15 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   together), the timeout of every later wait, the host-key policy, the known-hosts file, keepalives
   and how long `close` waits. A session is an `io.Close`: `close()` closes every command and SFTP
   subsystem still open, says goodbye and gives the connection back.
+- **Hosts that go silent**: `Options(keepalive = Some(15.seconds))` asks the host for an answer every
+  fifteen seconds a session waits for it, and a wait in which not one byte comes for `keepaliveMax`
+  intervals together, 3 by default, is `Disconnected`: reading and writing a command, opening one,
+  logging in, SFTP, tunnels and relays, and a session through a jump host. (In the handshake it is
+  `Handshake`, safe to retry.) A silent command on a host that answers runs as long as it likes, and
+  the time a machine sleeps, or a program spends elsewhere, is not counted. A login that takes the
+  server longer than those intervals is given up. Without `keepalive`, the default, a host that vanishes
+  is noticed only by `timeout` or a deadline. Whatever became of the host, `close()` returns: at once
+  after a wait was cut off or the connection lost, else within `closeTimeout` for each acknowledgement.
 - **Host keys**: `HostKeys.Strict` (the default) takes only a key the known-hosts file lists for the
   host and port, `AcceptNew` adds a host it does not list to the file, and `Pinned(fingerprint)`
   takes exactly the key with that SHA-256 fingerprint. A key the file does not list is
@@ -229,8 +238,8 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   way `ssh` does (`Host` patterns with `*`, `?` and `!`, the first value winning, `Include` with
   globs, `Match host`, `user` and `all`, comments, `=` and quotes); `host(alias)` answers its
   `HostName`, `User`, `Port`, `IdentityFile`s, `ProxyJump`, `StrictHostKeyChecking`,
-  `UserKnownHostsFile`, `ConnectTimeout`, `ServerAliveInterval` and `IdentitiesOnly` for a host, `~`
-  and the `%` tokens expanded; `connect(alias)` makes the session, through its jump hosts, and logs
+  `UserKnownHostsFile`, `ConnectTimeout`, `ServerAliveInterval`, `ServerAliveCountMax` and
+  `IdentitiesOnly` for a host, `~` and the `%` tokens expanded; `connect(alias)` makes the session, through its jump hosts, and logs
   in with the agent and then the identity files. A line it cannot use, a `Match` criterion other
   than those three among them, is `Config(path, line, reason)`.
 - **SFTP**: `sftp()` starts the subsystem; `upload(reader, remotePath, mode)` and
@@ -243,8 +252,8 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   connection's own setting up reached the server.
 
 A session and its commands belong to the thread that made them: libssh2 lets one thread at a time
-use a session, and using either from another thread traps. A wait that a timeout or a cancellation
-cuts off leaves the protocol half way through something, so the session then answers `Interrupted`
+use a session, and using either from another thread traps. A wait that a timeout, a cancellation or a
+silent host cuts off leaves the protocol half way through something, so the session then answers `Interrupted`
 until it is closed.
 
 Many sessions with one server are opened a bounded number at a time. A connection the server has not
