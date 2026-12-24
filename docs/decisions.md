@@ -333,6 +333,14 @@ closing it says nothing.
   since the answer may have been read then, which libssh2 does not say.
 - **An interval under a tenth of a second is taken as that**, and none, or less, is `Invalid`: one
   shorter than the time to the host and back would end sessions with hosts that are well.
+- **The answers stay in libssh2's queue**, one byte each, which nothing takes, and
+  `libssh2_poll_channel_read` answers an error at the first of them. The package took that for output
+  waiting to be read, so once a keepalive was answered, a wait for a command's output went round
+  without waiting, at the cost of a processor, and sent no keepalive after. It asks
+  `libssh2_channel_window_read_ex` now.
+- **An answer does not lengthen `timeout`.** Each wait had its own, so with an interval under the timeout
+  a wait that was answered never ran out. The waits that make one call again now share one, begun anew
+  only where more came than an answer holds, or a packet half sent moved.
 - **With `keepalive = None` nothing is counted.** `timeout`, a deadline, or the system giving up bytes it
   could not deliver, are then all that end a wait.
 
@@ -358,9 +366,11 @@ moving the session to a socket of the package's own, one end of a pair whose oth
   subsystem's record, only as it closes them. The half-sent write is finished into the pair, and they
   close.
 
-What can be left behind is an SFTP subsystem's record, a few hundred bytes, where the packet half sent
-was something other than a write (a request, a window's opening); and, in a process that can open no
-more descriptors, the session itself. Neither is used again. A session whose connection was found lost
-closes at once too, saying nothing. *Alternatives*: leaving the whole session behind (a program that
-keeps hundreds of connections for months meets many hosts that vanish); freeing its memory through an
-allocator of the package's own (a good deal of C, and the ciphers' memory is not the session's).
+What can be left behind is an SFTP subsystem's record, 448 bytes, where the packet half sent was
+something other than a write (a request, a window's opening), or any packet where the session was never
+closed but collected; and, in a process that can open no more descriptors, the session itself. Neither
+is used again. `leaks` finds nothing else after thirty sessions cut off in a write, an upload or a read.
+A session whose connection was found lost closes at once too, saying nothing. *Alternatives*: leaving
+the whole session behind (a program that keeps hundreds of connections for months meets many hosts that
+vanish); freeing its memory through an allocator of the package's own (a good deal of C, and the
+ciphers' memory is not the session's).

@@ -239,9 +239,9 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   globs, `Match host`, `user` and `all`, comments, `=` and quotes); `host(alias)` answers its
   `HostName`, `User`, `Port`, `IdentityFile`s, `ProxyJump`, `StrictHostKeyChecking`,
   `UserKnownHostsFile`, `ConnectTimeout`, `ServerAliveInterval`, `ServerAliveCountMax` and
-  `IdentitiesOnly` for a host, `~` and the `%` tokens expanded; `connect(alias)` makes the session, through its jump hosts, and logs
-  in with the agent and then the identity files. A line it cannot use, a `Match` criterion other
-  than those three among them, is `Config(path, line, reason)`.
+  `IdentitiesOnly` for a host, `~` and the `%` tokens expanded; `connect(alias)` makes the session,
+  through its jump hosts, and logs in with the agent and then the identity files. A line it cannot
+  use, a `Match` criterion other than those three among them, is `Config(path, line, reason)`.
 - **SFTP**: `sftp()` starts the subsystem; `upload(reader, remotePath, mode)` and
   `download(remotePath, writer)` stream any `io.Reader` up and into any `io.ByteWriter`, and
   `putFile`/`getFile` do the same between local and remote files. `stat`, `mkdir`, `remove` and
@@ -253,8 +253,8 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
 
 A session and its commands belong to the thread that made them: libssh2 lets one thread at a time
 use a session, and using either from another thread traps. A wait that a timeout, a cancellation or a
-silent host cuts off leaves the protocol half way through something, so the session then answers `Interrupted`
-until it is closed.
+silent host cuts off leaves the protocol half way through something, so the session then answers
+`Interrupted` until it is closed.
 
 Many sessions with one server are opened a bounded number at a time. A connection the server has not
 accepted yet waits in its listening socket's queue, and the kernel resets one that finds the queue
