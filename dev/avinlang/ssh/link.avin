@@ -4,7 +4,7 @@ module dev.avinlang.ssh
 // state that says whether it may still be used. Only this module sees it.
 import avin.net.ByteStream
 import avin.threads.withTimeout
-import avin.time.{Duration, monotonic, now}
+import avin.time.{Duration, monotonic, now, seconds}
 
 // The SFTP status of a connection lost, which a client gives itself: no server sends it.
 private val sftpLost = 7
@@ -25,6 +25,10 @@ private class RemoteHandle(val raw: RawSftpFile, val subsystem: Subsystem, val p
 private class Patience
   var until: Option[Duration] = None
 
+// The longest a wait with a limit lasts, a hundred years: a longer limit is taken as that, so that adding
+// it to the clock never overflows.
+private val LongestWait = seconds(3155760000)
+
 // More bytes than the answer to a keepalive takes, whatever the cipher.
 private val AnswerSize = 128
 
@@ -43,6 +47,12 @@ private class Link(
   // Whether a wait is under way: a thread cancelled in one leaves it set, which marks the session
   // interrupted at its next use.
   var waiting = false
+  // The read to make again before anything else can be sent, where one with a time limit ended with its
+  // word to the server half sent. It keeps what it reads for its command.
+  private var owed: Option[() -> Result[unit, SshError]] = None
+  // Whether libssh2 has taken in everything that had arrived, so that only what the socket still brings,
+  // or what is queued for a channel already, can be news.
+  var drained = false
   // The channels of the commands open on the session, closed before it.
   val channels = Buffer[RawChannel]()
   // The SFTP subsystems open on the session, and the remote files open through them, closed before it.
@@ -70,12 +80,68 @@ private class Link(
   private dead -> bool = interrupted or lost
 
   // `Ok` where the session can be used, checking first that it belongs to the code running.
+  // It finishes what a read with a time limit left half sent, waiting for it as for any other answer.
   usable() -> Result[unit, SshError]
-    if closed then return Err(Closed)
-    noteCancelled()
-    if interrupted then return Err(Interrupted)
+    unbroken()?
+    val patience = Patience()
+    while owed.isDefined
+      goOn()?
+      if owed.isDefined then await("finish what was half sent", patience)?
+    drained = false
+    // The operation may read an answer the host gave since the last wait.
+    silence.foreach(s ->
+      if not sending and socket.readable() then s.heard()
+      s.leaves())
     sweep()
     Ok(())
+
+  // `Ok` where the session is open and no operation of it stopped part-way, checking that it belongs to
+  // the code running.
+  unbroken() -> Result[unit, SshError]
+    if closed then return Err(Closed)
+    noteCancelled()
+    if interrupted then Err(Interrupted) else Ok(())
+
+  // Notes that `read` stopped with its word to the server half sent, and is to be made again.
+  owes(read: () -> Result[unit, SshError])
+    owed = Some(read)
+
+  // Whether a read is still to be made again before anything else is sent.
+  isOwing -> bool = owed.isDefined
+
+  // Makes the read that is owed again, if one is, without waiting; it is owed no longer once the socket
+  // has taken all of what it had to say.
+  goOn() -> Result[unit, SshError]
+    owed match
+      Some(read) ->
+        val r = read()
+        if r.isErr or not sending then owed = None
+        if not sending then silence.foreach(s -> s.heard())
+        r
+      None -> Ok(())
+
+  // Finishes a read that is owed before something is closed, at most the options' `closeTimeout`; where
+  // it cannot be, the session is interrupted.
+  private settle()
+    drained = false
+    if dead or waiting
+      owed = None
+      return
+    val deadline = monotonic() + options.closeTimeout
+    while owed.isDefined
+      if goOn().isErr
+        if sending then interrupted = true
+        return
+      if owed.isDefined and awaitUntil("finish what was half sent", Some(deadline)).isErr then return
+
+  // Whether reading `ch` now could give anything: something has arrived, or waits in libssh2. A read that
+  // could not is not made, since the answer to a keepalive that arrived just before it would be read with
+  // nobody the wiser, and a host asked over and over with short waits would look silent.
+  hasNews(ch: RawChannel) -> bool
+    if socket.readable()
+      silence.foreach(s -> s.heard())
+      return true
+    not drained or ch.queued() or ch.atEof() != 0
 
   // Checks the session belongs to the code running, and marks it interrupted where a wait of it never
   // finished.
@@ -117,6 +183,7 @@ private class Link(
   close()
     if closed then return
     noteCancelled()
+    settle()
     closed = true
     for f in files.toArray() do _ = closeFile(f)
     for s in sftps.toArray() do endSftp(s)
@@ -197,6 +264,7 @@ private class Link(
   // Closes the SFTP subsystem `s` the protocol's way, where the session can still talk and no file is
   // left open: libssh2 frees it then. One left open is freed with the session.
   endSftp(s: Subsystem)
+    settle()
     if dead or waiting or files.nonEmpty then return
     val rc = within("close SFTP", options.closeTimeout, () -> s.raw.shutdown())
     if rc.isOk
@@ -296,6 +364,7 @@ private class Link(
   // that writes. A tunnel runs no command, so it is only closed. The server's own close is not waited
   // for (see `closeSent`).
   retire(ch: RawChannel)
+    settle()
     val isTunnel = tunnels.exists(t -> t === ch)
     if isTunnel then tunnels.filterInPlace(t -> t !== ch)
     if not dead and not waiting
@@ -379,27 +448,42 @@ private class Link(
     if writing or silence.isEmpty or socket.holdsOver(AnswerSize) then patience.until = None
     Ok(())
 
+  // Waits as `ready` does: `TimedOut` where the deadline passes first, which leaves the session
+  // interrupted.
+  awaitUntil(operation: string, deadline: Option[Duration]) -> Result[unit, SshError]
+    if ready(operation, deadline)? then return Ok(())
+    interrupted = true
+    Err(TimedOut(operation))
+
+  // The end, on the monotonic clock, of a wait of `limit` that begins now.
+  endOf(limit: Duration) -> Duration =
+    monotonic() + (if limit > LongestWait then LongestWait else limit)
+
+  // Waits as `ready` does, and leaves the session as it was where the deadline passes first. The
+  // intervals between keepalives go on from one such wait to the next, one of no time included.
+  awaitWithin(operation: string, deadline: Duration) -> Result[bool, SshError]
+    _ = keptAlive(operation)?
+    ready(operation, Some(deadline))
+
   // Waits for the socket until `deadline` on the monotonic clock, where there is one, sending
-  // keepalives as they fall due meanwhile: `TimedOut` where the deadline passes first, `Disconnected`
-  // where the host is given up, and either leaves the session interrupted. While part of a packet is
+  // keepalives as they fall due meanwhile: `true` once it is ready, `false` where the deadline passes
+  // first. `Disconnected` where the host is given up, which leaves the session interrupted. While part of a packet is
   // still to go out, only room for more of it ends the wait: libssh2 reads nothing before it has gone,
   // so bytes that arrived meanwhile would end the wait at once, over and over.
-  awaitUntil(operation: string, deadline: Option[Duration]) -> Result[unit, SshError]
+  private ready(operation: string, deadline: Option[Duration]) -> Result[bool, SshError]
     loop
       var limit = Duration(0)
       deadline.foreach(at -> limit = at - monotonic())
-      if deadline.isDefined and limit.micros <= 0
-        interrupted = true
-        return Err(TimedOut(operation))
+      if deadline.isDefined and limit.micros <= 0 then return Ok(false)
       keptAlive(operation)?.foreach(due -> if limit.micros <= 0 or due < limit then limit = due)
       waiting = true
-      val ready = socket.wait(sending, limit)
+      val woken = socket.wait(sending, limit)
       waiting = false
-      if ready
+      if woken
         silence.foreach(s ->
           s.heard()
           s.leaves())
-        return Ok(())
+        return Ok(true)
 
   // Ends the interval that has run out, if one has, and begins the next by asking the host for an
   // answer; answers how long until that one ends, `None` where the options ask for no keepalives.

@@ -374,3 +374,30 @@ A session whose connection was found lost closes at once too, saying nothing. *A
 the whole session behind (a program that keeps hundreds of connections for months meets many hosts that
 vanish); freeing its memory through an allocator of the package's own (a good deal of C, and the
 ciphers' memory is not the session's).
+
+## `nextWithin` waits for output with a limit, and running out of it is no error
+
+**Proposed** (2026-12-24, branch `next-within`). A program that shows a command's progress has to look up
+between two pieces of output, and `withTimeout` around `next` cuts the wait off, which leaves the session
+`Interrupted`. `Exec.nextWithin(limit)` answers a `Waited`: `Piece(chunk)`, `Ended`, or `NothingYet`,
+after which everything can be used and nothing is lost: libssh2 keeps a packet read in part, and goes on
+with it in the next call that reads.
+
+- **`limit` takes the place of the session's `timeout`.** The caller has said how long to wait, and quiet
+  is what it asked to be told of. A `timeout` shorter than the limit does not end the wait, and none is
+  added up over the calls, so without `keepalive` a loop of `nextWithin` never notices a host that has gone.
+- **Zero does not wait, and a negative limit is zero**: a limit worked out as what is left of some time
+  may have just run out, and that is no mistake of the program's.
+- **The keepalive intervals are the session's, not the call's.** Every call that finds nothing looks
+  whether one has ended, a call of no time too.
+- **What arrived is noticed before it is read.** libssh2 does not say that it read the answer to a
+  keepalive. A long wait ends as the answer arrives, but a call that does not wait would read it with
+  nobody the wiser, and a living host would be given up. So every operation looks at the socket first, and
+  `nextWithin` does not read at all where nothing has arrived since libssh2 last took everything in.
+- **A read may have begun a packet of its own**, telling the server it may send more, and the time may
+  run out with that half sent, after which libssh2 sends nothing else. The session remembers the read,
+  and whatever is called next makes it again first, keeping what it reads for its command.
+
+*Alternatives*: `Ok(None)` for nothing yet (`next` says the end so); an error `NothingYet` (`?` would
+return from the loop that is meant to go on); applying `timeout` over a row of calls (a command that is
+quiet for long would be cut off, and `keepalive` tells a quiet command from a silent host).

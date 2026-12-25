@@ -8,8 +8,8 @@ import avin.threads.{scope, sleep, withTimeout}
 import avin.time.{millis, seconds}
 
 import dev.avinlang.ssh.{
-  CommandEnded, Exited, ExitStatus, Local, Options, Pty, Session, Signalled, SshConfig, SshError,
-  Stderr, Stdout
+  CommandEnded, Ended, Exited, ExitStatus, Local, NothingYet, Options, Piece, Pty, Session,
+  Signalled, SshConfig, SshError, Stderr, Stdout
 }
 
 uname(
@@ -35,6 +35,27 @@ follow(session: Session, command: string) -> Result[int, SshError] =
   running.wait()? match
     Exited(code) -> Ok(code)
     Signalled(signal, _) -> Ok(128)
+
+watch(session: Session, command: string, quiet: () -> unit) -> Result[ExitStatus, SshError] =
+  val running = session.exec(command)?
+  defer _ = running.close()
+  loop
+    running.nextWithin(1.seconds)? match
+      Piece(Stdout(bytes)) -> print(string.fromUtf8Lossy(bytes))
+      Piece(Stderr(bytes)) -> print(s"! ${string.fromUtf8Lossy(bytes)}")
+      NothingYet -> quiet()
+      Ended -> break
+  running.wait()
+
+@test("the README's example of output waited for a second at a time")
+readmeWatch()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    var quiet = 0
+    val ended = made(watch(s, "echo a; sleep 2.5; echo b >&2; exit 3", () -> quiet += 1))
+    assert(ended is Exited(3))
+    assertEq(quiet, 2)
 
 feed(
     session: Session,

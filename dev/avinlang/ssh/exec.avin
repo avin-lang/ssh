@@ -4,11 +4,24 @@ module dev.avinlang.ssh
 // its exit status read once it ends.
 import avin.io
 import avin.io.IoError
+import avin.time.Duration
+
+// What a wait for output is called in an error.
+private val ReadingOutput = "read the command's output"
 
 // A piece of a command's output, as it arrived.
 data Chunk
   Stdout(bytes: Array[byte])
   Stderr(bytes: Array[byte])
+
+// What `Exec.nextWithin` found.
+data Waited
+  // A piece of output.
+  Piece(chunk: Chunk)
+  // Both streams have ended: there will be no more output.
+  Ended
+  // The time ran out with no output. The command may still be running, and more may come.
+  NothingYet
 
 // How a command ended.
 data ExitStatus
@@ -39,7 +52,8 @@ impl Output
   stderrText -> string = string.fromUtf8Lossy(stderr)
 
 // A command running on a channel of a session, made by `Session.exec`. Its output is read a chunk at a
-// time with `next`, each as it arrives, standard output and standard error told apart; `wait` reads
+// time with `next`, each as it arrives, standard output and standard error told apart, or with
+// `nextWithin`, which gives up waiting after a time and can be asked again; `wait` reads
 // what is left and answers the exit status. Its standard input is written with `stdin` (or `write`,
 // as an `io.ByteWriter`), and ended with `closeStdin`.
 //
@@ -76,29 +90,71 @@ class Exec private (
   next() -> Result[Option[Chunk], SshError]
     usable()?
     if duplex.holds then return Ok(duplex.next())
-    val buffer = duplex.buffer
     val patience = Patience()
     loop
-      if not outDone
-        val n = raw.readInto(0, buffer)
-        if n > 0 then return Ok(Some(Stdout(buffer.slice(0, int(n)))))
-        if n == 0
-          outDone = true
-        elif n != long(eagain)
-          return Err(link.failure(int(n), "read the command's output"))
-      if not errDone
-        val n = raw.readInto(stderrStream, buffer)
-        if n > 0 then return Ok(Some(Stderr(buffer.slice(0, int(n)))))
-        if n == 0
-          errDone = true
-        elif n != long(eagain)
-          return Err(link.failure(int(n), "read the command's output"))
-      if outDone and errDone then return Ok(None)
+      taken()? match
+        Piece(chunk) -> return Ok(Some(chunk))
+        Ended -> return Ok(None)
+        NothingYet -> ()
       // Reading one stream reads the socket, and may leave the other's data, or the end, in libssh2's
       // queue rather than on the socket: waiting on the socket then would wait for nothing. A read that
       // stopped with its word to the server half sent waits for the socket to take the rest.
       if link.sending or (not raw.queued() and raw.atEof() == 0)
-        link.await("read the command's output", patience)?
+        link.await(ReadingOutput, patience)?
+
+  // The next piece of output, waiting for one at most `limit`: `Piece`, or `Ended` once both streams have
+  // ended, or `NothingYet` where the time ran out first. After `NothingYet` the command and its session
+  // are as they were, and nothing is lost: what comes later is given by the next call, of `nextWithin`,
+  // `next` or `wait`. A `limit` of zero does not wait, and gives only what has arrived already; a negative
+  // one is taken as zero.
+  //
+  // `limit` takes the place of the session's `timeout` here, and running out of it is no error. A host
+  // that has gone silent is noticed as in one long wait, though every call waits for less than a
+  // keepalive interval: `Disconnected`, once the options' `keepaliveMax` intervals together brought
+  // nothing. An interval that ends while the program is elsewhere counts if a call comes within a second
+  // of its end, or within another interval where that is longer.
+  //
+  // Several commands of one session can be read in turn this way: each call takes in what has arrived
+  // for all of them, and what is another's waits for a call of its own.
+  nextWithin(limit: Duration) -> Result[Waited, SshError]
+    if closed then return Err(Closed)
+    link.unbroken()?
+    val deadline = link.endOf(limit)
+    loop
+      link.goOn()?
+      if duplex.holds then return Ok(duplex.next().map(c -> Piece(c)).getOrElse(NothingYet))
+      if outDone and errDone then return Ok(Ended)
+      var again = false
+      if not link.isOwing and link.hasNews(raw)
+        val found = taken()?
+        if found is not NothingYet then return Ok(found)
+        if link.sending
+          // Whatever is called next has to finish this read's word to the server first.
+          link.owes(() -> duplex.readAgain(ReadingOutput))
+        elif raw.queued() or raw.atEof() != 0
+          again = true
+        else
+          link.drained = true
+      if not again and not link.awaitWithin(ReadingOutput, deadline)? then return Ok(NothingYet)
+
+  // What a read of each stream that has not ended gives without waiting.
+  private taken() -> Result[Waited, SshError]
+    val buffer = duplex.buffer
+    if not outDone
+      val n = raw.readInto(0, buffer)
+      if n > 0 then return Ok(Piece(Stdout(buffer.slice(0, int(n)))))
+      if n == 0
+        outDone = true
+      elif n != long(eagain)
+        return Err(link.failure(int(n), ReadingOutput))
+    if not errDone
+      val n = raw.readInto(stderrStream, buffer)
+      if n > 0 then return Ok(Piece(Stderr(buffer.slice(0, int(n)))))
+      if n == 0
+        errDone = true
+      elif n != long(eagain)
+        return Err(link.failure(int(n), ReadingOutput))
+    Ok(if outDone and errDone then Ended else NothingYet)
 
   // Sends all of `bytes` to the command's standard input.
   //

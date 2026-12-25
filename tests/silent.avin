@@ -19,7 +19,8 @@ import dev.avinlang.ssh.{
 
 // What a relay does with the bytes it is sent: passes them on; takes what the client sends and loses it
 // all, both ways; takes nothing, so that the client's socket fills up; or takes nothing from the client
-// while it passes on what the host sends.
+// while it passes on what the host sends; or passes the host's bytes on a few at a time, so that nearly
+// every read of the client's finds part of a packet.
 val Passing = 0
 
 val Losing = 1
@@ -28,16 +29,18 @@ val Stuck = 2
 
 val Deaf = 3
 
-private val Over = 4
+val Dripping = 4
+
+private val Over = 5
 
 // How often the sessions here ask their host for an answer, three times by default.
-private val Often = millis(150)
+val Often = millis(150)
 
 // More than the client's socket, the relay's and the server's window hold together.
 private val Plenty = 20000000
 
 // The two ways of going silent.
-private val silences = [Losing, Stuck]
+val silences = [Losing, Stuck]
 
 // Passes on to `to` what `from` sends, as `state` says, until either ends or the relay is over.
 private carrying(from: () -> Array[byte], to: (Array[byte]) -> bool, up: bool, state: Atomic[int])
@@ -45,7 +48,15 @@ private carrying(from: () -> Array[byte], to: (Array[byte]) -> bool, up: bool, s
     val bytes = from()
     while state.load() == Stuck or (up and state.load() == Deaf) do sleep(millis(10))
     if bytes.isEmpty or state.load() == Over then break
-    if state.load() != Losing and not to(bytes) then break
+    if state.load() == Dripping and not up
+      var at = 0
+      while at < bytes.length
+        // What is left goes at once when the state changes.
+        val end = if state.load() == Dripping and bytes.length - at > 9 then at + 9 else bytes.length
+        if not to(bytes.slice(at, end)) then return
+        at = end
+        sleep(millis(1))
+    elif state.load() != Losing and not to(bytes) then break
 
 // Joins `near` to the server at `port`, as `state` says.
 private relayed(near: TcpStream, port: int, state: Atomic[int])
@@ -109,7 +120,7 @@ private soon[T](what: string, work: () -> T) -> T =
   withTimeout(seconds(5), _ -> work()).getOrElse(fail(s"$what: still waiting"))
 
 // Closes `s`, which must take no time worth the name.
-private closesAtOnce(what: string, s: Session)
+closesAtOnce(what: string, s: Session)
   val began = monotonic()
   assert(s.close().isOk)
   val took = monotonic() - began
@@ -117,7 +128,7 @@ private closesAtOnce(what: string, s: Session)
 
 // Whether `r` is the end of a wait for a host gone silent, noticed when it should be, leaving `s` not
 // open, answering `Interrupted` and closing at once.
-private givenUp[T](what: string, s: Session, work: () -> Result[T, SshError])
+givenUp[T](what: string, s: Session, work: () -> Result[T, SshError])
   val began = monotonic()
   soon(what, work) match
     Err(Disconnected(_)) -> ()
@@ -130,7 +141,7 @@ private givenUp[T](what: string, s: Session, work: () -> Result[T, SshError])
   closesAtOnce(what, s)
 
 // Runs `work` with a session logged in through a relay, and with the relay to silence.
-private withSession(keepalive: Option[Duration], work: (Session, Atomic[int], int) -> unit)
+withSession(keepalive: Option[Duration], work: (Session, Atomic[int], int) -> unit)
   if server() is Some((dir, port, user))
     for how in silences
       throughRelay(port, (at, state) ->

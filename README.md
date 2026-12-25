@@ -9,7 +9,7 @@ thread on the runtime's poller instead, so hundreds of sessions run at once on l
 each, without holding a worker apiece. Every wait is a cancellation point, so a `withTimeout` or
 `withDeadline` around the work bounds it.
 
-Needs Avin 0.0.82 or later.
+Needs Avin 0.0.83 or later.
 
 ## Installing libssh2
 
@@ -24,7 +24,7 @@ Name it in your package's `avin.hocon`:
 
 ```hocon
 dependencies {
-  ssh { git = "github.com/avin-lang/ssh", version = "0.0.8" }
+  ssh { git = "github.com/avin-lang/ssh", version = "0.0.9" }
 }
 ```
 
@@ -73,6 +73,25 @@ follow(session: Session, command: string) -> Result[int, SshError] =
   running.wait()? match
     Exited(code) -> Ok(code)
     Signalled(signal, _) -> Ok(128)
+```
+
+Output waited for a second at a time, with something else done between: `NothingYet` says that none came
+in that time, and leaves the command and its session as they were, nothing lost:
+
+```avin
+import avin.time.seconds
+import dev.avinlang.ssh.{Ended, ExitStatus, NothingYet, Piece, Session, SshError, Stderr, Stdout}
+
+watch(session: Session, command: string, quiet: () -> unit) -> Result[ExitStatus, SshError] =
+  val running = session.exec(command)?
+  defer _ = running.close()
+  loop
+    running.nextWithin(1.seconds)? match
+      Piece(Stdout(bytes)) -> print(string.fromUtf8Lossy(bytes))
+      Piece(Stderr(bytes)) -> print(s"! ${string.fromUtf8Lossy(bytes)}")
+      NothingYet -> quiet()
+      Ended -> break
+  running.wait()
 ```
 
 A command given its input whole, whatever its size and whenever it reads it. One that ends before it has
@@ -193,7 +212,8 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   intervals together, 3 by default, is `Disconnected`: reading and writing a command, opening one,
   logging in, SFTP, tunnels and relays, and a session through a jump host. (In the handshake it is
   `Handshake`, safe to retry.) A silent command on a host that answers runs as long as it likes, and
-  the time a machine sleeps, or a program spends elsewhere, is not counted. A login that takes the
+  the time a machine sleeps, or a program spends elsewhere, is not counted. The count goes on from one
+  `nextWithin` to the next, however short each is. A login that takes the
   server longer than those intervals is given up. Without `keepalive`, the default, a host that vanishes
   is noticed only by `timeout` or a deadline. Whatever became of the host, `close()` returns: at once
   after a wait was cut off or the connection lost, else within `closeTimeout` for each acknowledgement.
@@ -210,7 +230,8 @@ forward(session: Session, localPort: int, host: string, port: int) -> Result[uni
   answers what the server offers. A refusal is `AuthFailed(method, offered)`; a key file that cannot
   be read or whose passphrase is wrong is `KeyFile`.
 - **Commands**: `exec(command, stderr)` answers a running `Exec`: `next()` gives each piece of output
-  as it arrives, `Stdout` or `Stderr` (or standard error merged or dropped), `stdin(bytes)` and
+  as it arrives, `Stdout` or `Stderr` (or standard error merged or dropped), `nextWithin(limit)` waits for one no longer than `limit` (zero takes only what is
+  already here), `stdin(bytes)` and
   `closeStdin()` feed its input (and it is an `io.ByteWriter`), `wait()` answers `Exited(code)` or
   `Signalled(signal, message)`, and `close()` ends it. Several run on one session at once.
   The server takes about two megabytes a command has not read; past that `stdin` waits for the command,

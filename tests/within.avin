@@ -1,0 +1,498 @@
+module tests
+
+// Waiting for a command's output with a limit: what each of the three answers means, that a wait which
+// ran out loses nothing and leaves the command and its session usable, and that a host gone silent is
+// noticed over a row of short waits as it is in one long one, and a living one never given up.
+import avin.fs
+import avin.threads.{Atomic, sleep, withTimeout}
+import avin.time.{Duration, millis, monotonic, seconds}
+
+import dev.avinlang.ssh.{
+  Closed, Discard, Disconnected, Ended, Exec, Exited, Interrupted, Merge, NothingYet, Piece, Pty,
+  Session, Signalled, SshError, Stderr, Stdout
+}
+
+@c("int setsockopt(int socket, int level, int option_name, const void *option_value, length(option_value) socklen_t option_len)")
+private setOption(socket: int, level: int, name: int, value: Array[int]) -> int
+
+@c("int getsockopt(int socket, int level, int option_name, void *option_value, length(option_value) inout socklen_t *option_len)")
+private getOption(socket: int, level: int, name: int, value: Array[int]) -> int
+
+@c(const: "SOL_SOCKET")
+private val socketLevel: int
+
+@c(const: "SO_SNDBUF")
+private val sendBuffer: int
+
+// How many bytes a socket still has to send.
+@c(const: "SO_NWRITE")
+private val unsent: int
+
+// The descriptors this process has open.
+private openDescriptors() -> Set[int] =
+  local(fs.listDir("/dev/fd")).flatMap(name -> name.toIntOption).toSet
+
+// Runs `work` with a session, reached through a relay that takes nothing more from it, whose socket has
+// no room, a command of it that has printed `printed`, a quiet one, and the relay; the wait `work` begins with leaves
+// the read's word to the server half sent.
+private withSocketFull(printed: Array[byte], work: (Session, Exec, Exec, Atomic[int]) -> unit)
+  if server() is Some((dir, port, user))
+    throughRelay(port, (at, state) ->
+      val before = openDescriptors()
+      val s = bounded(
+        dir,
+        at,
+        user,
+        relayOptions(dir, None) with {timeout = Some(seconds(10)), closeTimeout = millis(300)},
+      )
+      // The session's, and the relay's two.
+      val sockets = openDescriptors().filter(d -> not before.contains(d)).toVector
+      val file = remote(s, dir, "within_full", printed)
+      val e = made(s.exec(s"cat '$file'; exit 5"))
+      val quiet = made(s.exec("sleep 9"))
+      val sinks = (0..<6).toVector.map(_ -> made(s.exec("cat >/dev/null")))
+      sleep(millis(300))
+      state.store(Deaf)
+      // Input goes to one command after another, each taking less than its window.
+      var sent = 0
+      while not sockets.exists(d -> waitingIn(d) > 60000)
+        if sent >= 6 * 1900000 then fail("the socket never filled")
+        made(sinks(sent / 1900000).stdin(Array.fill(8000, byte(0))))
+        sent += 8000
+      for d in sockets do _ = setOption(d, socketLevel, sendBuffer, [4096].toArray())
+      work(s, e, quiet, state)
+      assert(s.close().isOk))
+
+private waitingIn(socket: int) -> int
+  val value = Array.fill(1, 0)
+  if getOption(socket, socketLevel, unsent, value) == 0 then value(0) else 0
+
+// Reads `e` without waiting until it has nothing, adding to `into`.
+private takeHere(e: Exec, into: Buffer[byte])
+  loop
+    made(e.nextWithin(millis(0))) match
+      Piece(Stdout(b)) -> into.addAll(b)
+      Piece(Stderr(b)) -> fail(s"standard error: ${text(b)}")
+      NothingYet -> return
+      Ended -> fail("it ended")
+
+@test("a wait that ends with the read's word to the server half sent leaves everything usable")
+halfSent()
+  val printed = patterned(1900000)
+  val nexts: Vector[(string, (Session, Exec) -> unit)] = [
+    ("next", (_, _) -> ()),
+    ("run", (s, _) -> assertEq(made(s.run("echo x")).stdoutText, "x\n")),
+    ("another's wait", (s, _) ->
+      val other = made(s.exec("echo y"))
+      assert(made(other.nextWithin(seconds(5))) is Piece(Stdout(_)))
+      assert(other.close().isOk)),
+    ("signal", (_, e) -> made(e.signal("CONT"))),
+  ]
+  for (what, after) in nexts
+    withSocketFull(printed, (s, e, _, state) ->
+      val got = Buffer[byte]()
+      takeHere(e, got)
+      // More has arrived, which libssh2 gives only once its word has gone.
+      if got.length >= printed.length then fail(s"$what: nothing was half sent")
+      val began = monotonic()
+      assert(made(e.nextWithin(millis(200))) is NothingYet)
+      assert(millis(200) <= monotonic() - began < seconds(1))
+      state.store(Passing)
+      after(s, e)
+      loop
+        made(e.next()) match
+          Some(Stdout(b)) -> got.addAll(b)
+          Some(Stderr(_)) -> fail("standard error")
+          None -> break
+      assert(joins(got.toArray(), [printed]))
+      assert(made(e.wait()) is Exited(5)))
+
+@test("another command's wait finishes the word half sent, and what it reads is kept for its own command")
+halfSentForAnother()
+  val printed = patterned(1900000)
+  withSocketFull(printed, (_, e, quiet, state) ->
+    val got = Buffer[byte]()
+    takeHere(e, got)
+    state.store(Passing)
+    // Only the quiet command is waited for, and yet the word goes out, and the server sends on.
+    for _ in 0..<20 do assert(made(quiet.nextWithin(millis(20))) is NothingYet)
+    val before = got.length
+    takeHere(e, got)
+    assert(got.length > before)
+    loop
+      made(e.nextWithin(seconds(5))) match
+        Piece(Stdout(b)) -> got.addAll(b)
+        Ended -> break
+        other -> fail(s"$other")
+    assert(joins(got.toArray(), [printed])))
+
+@test("with a word half sent, waits for two commands keep to their limits, and closing takes no longer than it may")
+halfSentClosing()
+  for closesCommand in [true, false]
+    withSocketFull(patterned(1900000), (s, e, other, _) ->
+      takeHere(e, Buffer[byte]())
+      for x in [other, e, other]
+        val began = monotonic()
+        assert(made(x.nextWithin(millis(100))) is NothingYet)
+        assert(monotonic() - began < millis(500))
+      assert(s.isOpen)
+      val began = monotonic()
+      if closesCommand then assert(e.close().isOk)
+      assert(s.close().isOk)
+      assert(monotonic() - began < seconds(1)))
+
+// What a command printed, read with `nextWithin(limit)` to its end: both streams, and how often there
+// was nothing yet. `between` is called each time there was not.
+private readWithin(e: Exec, limit: Duration, between: () -> unit) -> (Array[byte], Array[byte], int)
+  val out = Buffer[byte]()
+  val err = Buffer[byte]()
+  var nothing = 0
+  loop
+    made(e.nextWithin(limit)) match
+      Piece(Stdout(b)) -> out.addAll(b)
+      Piece(Stderr(b)) -> err.addAll(b)
+      NothingYet ->
+        nothing += 1
+        between()
+      Ended -> break
+  (out.toArray(), err.toArray(), nothing)
+
+private text(bytes: Array[byte]) -> string = string.fromUtf8Lossy(bytes)
+
+// Calls `nextWithin(limit)` over and over, with `pause` between, until it fails or the output ends.
+private polled(e: Exec, limit: Duration, pause: Duration) -> Result[unit, SshError]
+  loop
+    if e.nextWithin(limit)? is Ended then return Ok(())
+    if pause.micros > 0 then sleep(pause)
+
+@test("output on both streams comes between waits that found nothing yet, then the end, then the exit status")
+piecesBetween()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val e = made(s.exec("sleep 0.4; echo out; sleep 0.4; echo err >&2; sleep 0.4; echo last; exit 3"))
+    val (out, err, nothing) = readWithin(e, millis(50), () -> ())
+    assertEq(text(out), "out\nlast\n")
+    assertEq(text(err), "err\n")
+    assert(nothing >= 10)
+    assert(made(e.nextWithin(seconds(5))) is Ended)
+    assert(made(e.nextWithin(millis(0))) is Ended)
+    assert(made(e.wait()) is Exited(3))
+    assert(made(e.nextWithin(seconds(5))) is Ended)
+    _ = e.close()
+
+@test("a wait lasts as long as its limit where nothing comes, and ends at once where something does")
+lasts()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val e = made(s.exec("sleep 1; echo x; sleep 9"))
+    val began = monotonic()
+    assert(made(e.nextWithin(millis(300))) is NothingYet)
+    val took = monotonic() - began
+    assert(millis(300) <= took < millis(900))
+    assert(made(e.nextWithin(seconds(8))) is Piece(Stdout(_)))
+    assert(monotonic() - began < seconds(4))
+    // Waiting takes no processor time.
+    assert(busy(() -> assert(made(e.nextWithin(seconds(1))) is NothingYet)) < 200)
+
+@test("a limit of zero, or a negative one, gives what is already here and does not wait")
+noTime()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    for limit in [millis(0), millis(-1), seconds(-3600)]
+      val e = made(s.exec("echo now; echo too >&2; sleep 9"))
+      sleep(millis(500))
+      var out = ""
+      var err = ""
+      val began = monotonic()
+      loop
+        made(e.nextWithin(limit)) match
+          Piece(Stdout(b)) -> out += text(b)
+          Piece(Stderr(b)) -> err += text(b)
+          NothingYet -> break
+          Ended -> fail("the command ended")
+      assertEq((out, err), ("now\n", "too\n"))
+      for _ in 0..<20 do assert(made(e.nextWithin(limit)) is NothingYet)
+      assert(monotonic() - began < millis(400))
+      _ = e.close()
+
+@test("a limit longer than any clock counts waits for the output, and the session's timeout does not end a longer limit")
+longLimits()
+  if server() is Some((dir, port, user))
+    val s = bounded(dir, port, user, testOptions(dir) with {timeout = Some(millis(300))})
+    defer _ = s.close()
+    for limit in [seconds(20), Duration(long.MaxValue)]
+      val e = made(s.exec("sleep 1; echo x"))
+      assert(made(e.nextWithin(limit)) is Piece(Stdout(_)))
+      assert(made(e.nextWithin(limit)) is Ended)
+      assert(made(e.wait()) is Exited(0))
+      _ = e.close()
+
+@test("after a wait that found nothing, the command and the session do everything they did before")
+allUsable()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val e = made(s.exec("cat; exit 4"))
+    val quiet = () -> assert(made(e.nextWithin(millis(20))) is NothingYet)
+    quiet()
+    assertEq(made(s.run("echo beside")).stdoutText, "beside\n")
+    quiet()
+    made(e.stdin("one\n".utf8))
+    assert(made(e.nextWithin(seconds(9))) is Piece(Stdout(_)))
+    quiet()
+    val f = made(s.sftp())
+    quiet()
+    _ = made(f.stat("/"))
+    quiet()
+    assert(f.close().isOk)
+    quiet()
+    made(e.stdin("two\n".utf8))
+    made(e.next()) match
+      Some(Stdout(b)) -> assertEq(text(b), "two\n")
+      other -> fail(s"$other")
+    quiet()
+    made(e.stdin("three\n".utf8))
+    made(e.closeStdin())
+    assertEq(drained(e), ("three\n", ""))
+    assert(made(e.wait()) is Exited(4))
+    val killed = made(s.exec("exec sleep 9"))
+    assert(made(killed.nextWithin(millis(200))) is NothingYet)
+    made(killed.signal("KILL"))
+    assert(made(killed.wait()) is Signalled("KILL", _))
+
+@test("wait after a wait that found nothing answers the status, and reads what is left")
+waitAfterNothing()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val e = made(s.exec("sleep 0.5; echo unread; exit 7"))
+    assert(made(e.nextWithin(millis(50))) is NothingYet)
+    assert(made(e.wait()) is Exited(7))
+
+@test("standard error merged or dropped, and a terminal whose output ends before its command does")
+streamModes()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val command = "echo a; sleep 0.2; echo b >&2; sleep 0.2; echo c"
+    for (mode, expected) in [(Merge, "a\nb\nc\n"), (Discard, "a\nc\n")]
+      val (out, err, nothing) = readWithin(made(s.exec(command, mode)), millis(20), () -> ())
+      assertEq((text(out), text(err)), (expected, ""))
+      assert(nothing > 0)
+    val e = made(s.exec(
+      "echo before; exec sh -c 'exec >/dev/null 2>&1 </dev/null; sleep 1; exit 3'",
+      pty = Some(Pty()),
+    ))
+    val (out, _, _) = readWithin(e, millis(20), () -> ())
+    assert(text(out).contains("before"))
+    assert(made(e.wait()) is Exited(3))
+
+@test("a packet that arrives a few bytes at a time is put together over many waits, the session used between them")
+partlyRead()
+  if server() is Some((dir, port, user))
+    throughRelay(port, (at, state) ->
+      for (limit, every) in [(millis(0), 0), (millis(1), 0), (millis(1), 40)]
+        val s = bounded(dir, at, user, relayOptions(dir, Some(Often)))
+        val input = patterned(6000)
+        val file = remote(s, dir, "within_drip", input)
+        val e = made(s.exec(s"cat '$file'; cat '$file' >&2; exit 5"))
+        state.store(Dripping)
+        var calls = 0
+        val (out, err, nothing) = readWithin(e, limit, () ->
+          calls += 1
+          if every > 0 and calls rem every == 0 then
+            assertEq(made(s.run("echo between")).stdoutText, "between\n")
+          if limit.micros == 0 then sleep(millis(1)))
+        assert(nothing > 20)
+        assert(joins(out, [input]))
+        assert(joins(err, [input]))
+        assert(made(e.wait()) is Exited(5))
+        state.store(Passing)
+        assert(s.close().isOk))
+
+@test("much output read with short waits comes whole, on both streams")
+muchOutput()
+  if server() is Some((dir, port, user))
+    val s = bounded(dir, port, user, testOptions(dir) with {keepalive = Some(Often)})
+    defer _ = s.close()
+    val input = patterned(9000000)
+    val file = remote(s, dir, "within_much", input)
+    for limit in [millis(0), millis(1)]
+      val e = made(s.exec(s"cat '$file' >&2 & cat '$file'; wait"))
+      val (out, err, _) = readWithin(e, limit, () -> ())
+      assert(joins(out, [input]))
+      assert(joins(err, [input]))
+      assert(made(e.wait()) is Exited(0))
+      _ = e.close()
+
+@test("two commands on one session waited for in turn each get their own output and status")
+twoAtOnce()
+  if server() is Some((dir, port, user))
+    val s = bounded(dir, port, user, testOptions(dir) with {keepalive = Some(Often)})
+    defer _ = s.close()
+    val commands = [
+      made(s.exec("for i in 1 2 3 4 5; do echo a$i; sleep 0.13; done; exit 1")),
+      made(s.exec("for i in 1 2 3 4 5; do echo b$i >&2; sleep 0.17; done; exit 2")),
+    ]
+    val out = [Buffer[byte](), Buffer[byte]()]
+    val err = [Buffer[byte](), Buffer[byte]()]
+    val ended = Buffer[int]()
+    while ended.length < 2
+      for i in 0..<2
+        made(commands(i).nextWithin(millis(20))) match
+          Piece(Stdout(b)) -> out(i).addAll(b)
+          Piece(Stderr(b)) -> err(i).addAll(b)
+          NothingYet -> ()
+          Ended -> if not ended.contains(i) then ended.addOne(i)
+    assertEq(text(out(0).toArray()), "a1\na2\na3\na4\na5\n")
+    assertEq(text(err(1).toArray()), "b1\nb2\nb3\nb4\nb5\n")
+    assert(out(1).isEmpty and err(0).isEmpty)
+    assert(made(commands(0).wait()) is Exited(1))
+    assert(made(commands(1).wait()) is Exited(2))
+
+@test("output read off the socket by one command's wait is there at once for the other's, its end too")
+readByTheOther()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    defer _ = s.close()
+    val quiet = made(s.exec("sleep 9"))
+    val e = made(s.exec("echo out; echo err >&2; exit 6"))
+    assert(made(quiet.nextWithin(millis(700))) is NothingYet)
+    val began = monotonic()
+    val (out, err, nothing) = readWithin(e, millis(0), () -> ())
+    assertEq((text(out), text(err), nothing), ("out\n", "err\n", 0))
+    assert(monotonic() - began < millis(300))
+    assert(made(e.wait()) is Exited(6))
+
+@test("a wait beside a command that prints without end keeps to its limit")
+besideFlood()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    val flood = made(s.exec("yes"))
+    val quiet = made(s.exec("sleep 9"))
+    for _ in 0..<10
+      assert(made(flood.nextWithin(seconds(5))) is Piece(_))
+      val began = monotonic()
+      assert(made(quiet.nextWithin(millis(50))) is NothingYet)
+      assert(monotonic() - began < millis(700))
+    assert(s.close().isOk)
+
+@test("a host gone silent is Disconnected over a row of waits, each shorter than an interval, longer, or of no time")
+silentOverShortWaits()
+  for (limit, pause) in [(0, 0), (0, 20), (1, 0), (20, 0), (100, 30), (1000, 0)]
+    withSession(Some(Often), (s, state, how) ->
+      val e = made(s.exec("sleep 9"))
+      assert(made(e.nextWithin(millis(20))) is NothingYet)
+      state.store(how)
+      givenUp(s"$limit, $pause, $how", s, () -> polled(e, limit.millis, pause.millis)))
+
+@test("a host gone silent is Disconnected over short waits for two commands in turn")
+silentForTwo()
+  withSession(Some(Often), (s, state, how) ->
+    val a = made(s.exec("sleep 9"))
+    val b = made(s.exec("sleep 9"))
+    state.store(how)
+    givenUp(s"two $how", s, () ->
+      loop
+        a.nextWithin(millis(15))?
+        b.nextWithin(millis(15))?
+      Ok(())))
+
+@test("a silent command on a living host is never given up over a row of short waits, one interval allowed or three")
+aliveOverShortWaits()
+  if server() is Some((dir, port, user))
+    for most in [1, 3]
+      for (limit, pause) in [(0, 0), (0, 10), (1, 0), (30, 0), (30, 170), (0, 1300)]
+        val s = bounded(
+          dir,
+          port,
+          user,
+          testOptions(dir) with {keepalive = Some(millis(100)), keepaliveMax = most},
+        )
+        val e = made(s.exec("sleep 2.5; exit 4"))
+        polled(e, limit.millis, pause.millis) match
+          Ok(_) -> ()
+          Err(err) -> fail(s"$most, $limit, $pause: ${err.message}")
+        assert(made(e.wait()) is Exited(4))
+        assert(s.close().isOk)
+
+@test("a living host is not given up where every answer comes with output, or while input is sent between the waits")
+aliveAndBusy()
+  if server() is Some((dir, port, user))
+    val options = testOptions(dir) with {keepalive = Some(millis(100)), keepaliveMax = 2}
+    val s = bounded(dir, port, user, options)
+    defer _ = s.close()
+    val e = made(s.exec("for i in $(seq 60); do echo $i; sleep 0.03; done"))
+    val (out, _, _) = readWithin(e, millis(0), () -> sleep(millis(5)))
+    assertEq(text(out).split('\n').length, 61)
+    val sink = made(s.exec("cat >/dev/null"))
+    val until = monotonic() + seconds(2)
+    while monotonic() < until
+      made(sink.stdin("x".utf8))
+      assert(made(sink.nextWithin(millis(0))) is NothingYet)
+
+@test("a host silent for less than its intervals goes on where it was, nothing lost")
+slowHost()
+  if server() is Some((dir, port, user))
+    throughRelay(port, (at, state) ->
+      val s = bounded(dir, at, user, relayOptions(dir, Some(millis(300))))
+      val e = made(s.exec("for i in 1 2 3 4 5 6; do echo $i; sleep 0.2; done; exit 2"))
+      var calls = 0
+      for _ in 0..<2
+        state.store(Stuck)
+        val until = monotonic() + millis(500)
+        while monotonic() < until
+          sleep(millis(1))
+          if made(e.nextWithin(millis(0))) is Ended then fail("the command ended")
+          calls += 1
+        state.store(Passing)
+        sleep(millis(200))
+      _ = drained(e)
+      assert(calls > 10)
+      assert(made(e.wait()) is Exited(2))
+      assert(s.close().isOk))
+
+@test("a deadline or a cancellation of the caller's cuts a wait off as it does next, and the session closes at once")
+cancelled()
+  withSession(Some(seconds(2)), (s, state, how) ->
+    val e = made(s.exec("sleep 9"))
+    assert(made(e.nextWithin(millis(20))) is NothingYet)
+    state.store(how)
+    assert(withTimeout(millis(200), _ -> e.nextWithin(seconds(5)).isOk).isEmpty)
+    assert(not s.isOpen)
+    assert(failure(e.nextWithin(millis(0))) is Interrupted)
+    closesAtOnce(s"cancelled $how", s))
+
+@test("a command closed, or its session closed, answers Closed, whatever the limit")
+closed()
+  if server() is Some((dir, port, user))
+    val s = loggedIn(dir, port, user)
+    val a = made(s.exec("sleep 9"))
+    val b = made(s.exec("sleep 9"))
+    for e in [a, b] do assert(made(e.nextWithin(millis(10))) is NothingYet)
+    assert(a.close().isOk)
+    assert(s.isOpen)
+    assert(made(b.nextWithin(millis(10))) is NothingYet)
+    assert(s.close().isOk)
+    for e in [a, b]
+      for limit in [0, 1000] do assert(failure(e.nextWithin(limit.millis)) is Closed)
+
+@test("a server that ends the connection is an error, over short waits or none")
+connectionEnded()
+  if server() is Some((dir, port, user))
+    val other = loggedIn(dir, port, user)
+    defer _ = other.close()
+    for limit in [0, 20, 5000]
+      val s = loggedIn(dir, port, user)
+      val pid = made(s.run("echo $PPID")).stdoutText.trim
+      val e = made(s.exec("sleep 5"))
+      assert(made(e.nextWithin(millis(20))) is NothingYet)
+      assert(made(other.run(s"kill -KILL $pid")).success)
+      val r = withTimeout(seconds(5), _ -> polled(e, limit.millis, millis(1)))
+      r match
+        Some(Err(Disconnected(_))) -> ()
+        other -> fail(s"$limit: $other")
+      closesAtOnce(s"ended $limit", s)

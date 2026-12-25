@@ -103,6 +103,12 @@ private class Duplex(
           check()?
         None -> return Ok(())
 
+  // Makes a read of the command's output again, once, keeping what it gives.
+  readAgain(operation: string) -> Result[unit, SshError]
+    val n = raw.readInto(0, buffer)
+    if n > 0 then hold(Stdout(buffer.slice(0, int(n))))
+    if n < 0 and n != long(eagain) then Err(link.failure(int(n), operation)) else Ok(())
+
   private hold(chunk: Chunk)
     held.append(chunk)
     heldBytes += bytesOf(chunk).length
