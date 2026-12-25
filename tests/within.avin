@@ -221,7 +221,7 @@ noTime()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)
     defer _ = s.close()
-    for limit in [millis(0), millis(-1), seconds(-3600)]
+    for limit in [millis(0), millis(-1), Duration(long.MinValue)]
       val e = made(s.exec("echo now; echo too >&2; sleep 9"))
       sleep(millis(500))
       var out = ""

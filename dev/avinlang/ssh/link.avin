@@ -77,7 +77,7 @@ private class Link(
   private dead -> bool = interrupted or lost
 
   // `Ok` where the session can be used, checking first that it belongs to the code running.
-  // It finishes what a read with a time limit left half sent, waiting for it as for any other answer.
+  // What a read with a time limit left half sent is finished, waiting for it as for any other answer.
   usable() -> Result[unit, SshError]
     unbroken()?
     val patience = Patience()
@@ -438,9 +438,9 @@ private class Link(
     interrupted = true
     Err(TimedOut(operation))
 
-  // The end, on the monotonic clock, of a wait of `limit` that begins now.
+  // The end, on the monotonic clock, of a wait of `limit` that begins now; a negative one is over.
   endOf(limit: Duration) -> Duration =
-    monotonic() + (if limit > LongestWait then LongestWait else limit)
+    monotonic() + limit.clamp(Duration.zero, LongestWait)
 
   // Waits as `ready` does, and leaves the session as it was where the deadline passes first. The
   // intervals between keepalives go on from one such wait to the next, one of no time included.
@@ -450,9 +450,9 @@ private class Link(
 
   // Waits for the socket until `deadline` on the monotonic clock, where there is one, sending
   // keepalives as they fall due meanwhile: `true` once it is ready, `false` where the deadline passes
-  // first. `Disconnected` where the host is given up, which leaves the session interrupted. While part of a packet is
-  // still to go out, only room for more of it ends the wait: libssh2 reads nothing before it has gone,
-  // so bytes that arrived meanwhile would end the wait at once, over and over.
+  // first. `Disconnected` where the host is given up, which leaves the session interrupted. While part
+  // of a packet is still to go out, only room for more of it ends the wait: libssh2 reads nothing before
+  // it has gone, so bytes that arrived meanwhile would end the wait at once, over and over.
   private ready(operation: string, deadline: Option[Duration]) -> Result[bool, SshError]
     loop
       var limit = Duration(0)
@@ -488,9 +488,9 @@ private class Link(
     Ok(Some(s.interval))
 
   // Whether the host has shown itself since the last interval ended, by what the socket says now: more
-  // has arrived from it, whoever has read it since, or it takes more of a packet half sent. A relay whose local side does not read
-  // leaves what arrives unread, and a host whose bytes have filled the socket can send no answer, so with
-  // much unread and nothing half sent it is not called silent.
+  // has arrived from it, whoever has read it since, or it takes more of a packet half sent. A relay whose
+  // local side does not read leaves what arrives unread, and a host whose bytes have filled the socket
+  // can send no answer, so with much unread and nothing half sent it is not called silent.
   private stirred() -> bool
     val before = arrived
     arrived = socket.arrived()
