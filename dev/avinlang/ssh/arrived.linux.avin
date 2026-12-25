@@ -1,0 +1,13 @@
+module dev.avinlang.ssh
+
+// Where Linux says how many bytes a connection has brought: `struct tcp_info`, read as `long`s. The kernel
+// only ever adds to its end, and writes no more than it is asked for; the C library's own declaration of
+// it may stop before the counts, so the place of `tcpi_bytes_received` is given here.
+@c(const: "TCP_INFO")
+private val tcpInfo: int
+
+// The place of `tcpi_bytes_received`: after 8 bytes, 24 numbers of 4 and three of 8.
+private val TcpInfoArrived = 16
+
+// How many `long`s are asked for, `tcpi_bytes_received` the last of them.
+private val TcpInfoSize = 17

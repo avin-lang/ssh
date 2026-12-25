@@ -60,10 +60,13 @@ private val peeking: int
 @c(const: "MSG_DONTWAIT")
 private val withoutWaiting: int
 
-// The most `Socket.unread` counts.
-private val UnreadLimit = 1048576
+@c("int getsockopt(int socket, int level, int option_name, void *option_value, length(option_value) inout socklen_t *option_len)")
+private socketOption(socket: int, level: int, name: int, value: Array[long]) -> (int, int)
 
-// How much of that it looks for first, more than waits on most sockets.
+@c(const: "IPPROTO_TCP")
+private val tcpLevel: int
+
+// How much waits unread on a socket whose program is not reading, more than on most others.
 private val UnreadUsual = 16384
 
 // The descriptor a session reads and writes, its own: `dup`ed from the connection's, so that it stays
@@ -79,11 +82,13 @@ private class Socket(val fd: int): Readiness, Writability
 
   override writabilityDescriptor() -> int = fd
 
-  // How many bytes have arrived and wait to be read, `UnreadLimit` for that many or more, none of them
-  // taken; zero where the other end has finished or failed.
-  unread() -> int
-    val n = peeked(UnreadUsual)
-    if n < UnreadUsual then n else peeked(UnreadLimit)
+  // How many bytes have arrived since the connection was made, read or not, by the system's own count;
+  // zero where it keeps none.
+  arrived() -> long
+    val info = Array.fill(TcpInfoSize, long(0))
+    socketOption(fd, tcpLevel, tcpInfo, info) match
+      (0, filled) if filled == TcpInfoSize * 8 -> info(TcpInfoArrived)
+      _ -> 0
 
   // Whether more than `n` bytes have arrived and wait to be read.
   holdsOver(n: int) -> bool = peeked(n + 1) > n

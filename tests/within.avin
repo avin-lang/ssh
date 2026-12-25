@@ -16,13 +16,16 @@ import dev.avinlang.ssh.{
 private setOption(socket: int, level: int, name: int, value: Array[int]) -> int
 
 @c("int getsockopt(int socket, int level, int option_name, void *option_value, length(option_value) inout socklen_t *option_len)")
-private getOption(socket: int, level: int, name: int, value: Array[int]) -> int
+private getOption(socket: int, level: int, name: int, value: Array[int]) -> (int, int)
 
 @c(const: "SOL_SOCKET")
 private val socketLevel: int
 
 @c(const: "SO_SNDBUF")
 private val sendBuffer: int
+
+@c(const: "SO_RCVBUF")
+private val receiveBuffer: int
 
 // How many bytes a socket still has to send.
 @c(const: "SO_NWRITE")
@@ -47,34 +50,48 @@ private withSocketFull(printed: Array[byte], work: (Session, Exec, Exec, Atomic[
       )
       // The session's, and the relay's two.
       val sockets = openDescriptors().filter(d -> not before.contains(d)).toVector
+      // The system would give the relay's end more and more room to receive in.
+      for d in sockets do _ = setOption(d, socketLevel, receiveBuffer, [65536].toArray())
       val file = remote(s, dir, "within_full", printed)
-      val e = made(s.exec(s"cat '$file'; exit 5"))
+      // It prints once the socket is full, so that until then only input waits in the sockets.
+      val go = s"$dir/within_go"
+      _ = fs.remove(go)
+      val e = made(s.exec(s"while [ ! -e '$go' ]; do sleep 0.05; done; cat '$file'; exit 5"))
       val quiet = made(s.exec("sleep 9"))
       val sinks = (0..<6).toVector.map(_ -> made(s.exec("cat >/dev/null")))
       sleep(millis(300))
       state.store(Deaf)
       // Input goes to one command after another, each taking less than its window.
       var sent = 0
-      while not sockets.exists(d -> waitingIn(d) > 60000)
-        if sent >= 6 * 1900000 then fail("the socket never filled")
+      while not stuffed(sockets)
+        if sent >= 6 * 1900000 then fail(s"the socket never filled: $sockets")
         made(sinks(sent / 1900000).stdin(Array.fill(8000, byte(0))))
         sent += 8000
       for d in sockets do _ = setOption(d, socketLevel, sendBuffer, [4096].toArray())
+      local(fs.writeText(go, ""))
       work(s, e, quiet, state)
       assert(s.close().isOk))
 
+// Whether one of `sockets` has much to send that the other end has no room for, looked at twice, since
+// the other end makes more room for a while.
+private stuffed(sockets: Vector[int]) -> bool
+  val full = () -> sockets.exists(d -> waitingIn(d) > 100000)
+  if not full() then return false
+  sleep(millis(400))
+  full()
+
 private waitingIn(socket: int) -> int
   val value = Array.fill(1, 0)
-  if getOption(socket, socketLevel, unsent, value) == 0 then value(0) else 0
+  if getOption(socket, socketLevel, unsent, value).0 == 0 then value(0) else 0
 
-// Reads `e` without waiting until it has nothing, adding to `into`.
+// Reads `e` until nothing comes for a while, adding to `into`.
 private takeHere(e: Exec, into: Buffer[byte])
   loop
-    made(e.nextWithin(millis(0))) match
+    made(e.nextWithin(millis(400))) match
       Piece(Stdout(b)) -> into.addAll(b)
       Piece(Stderr(b)) -> fail(s"standard error: ${text(b)}")
       NothingYet -> return
-      Ended -> fail("it ended")
+      Ended -> fail(s"it ended after ${into.length}")
 
 @test("a wait that ends with the read's word to the server half sent leaves everything usable")
 halfSent()
@@ -116,9 +133,9 @@ halfSentForAnother()
     state.store(Passing)
     // Only the quiet command is waited for, and yet the word goes out, and the server sends on.
     for _ in 0..<20 do assert(made(quiet.nextWithin(millis(20))) is NothingYet)
-    val before = got.length
-    takeHere(e, got)
-    assert(got.length > before)
+    made(e.nextWithin(millis(0))) match
+      Piece(Stdout(b)) -> got.addAll(b)
+      other -> fail(s"$other")
     loop
       made(e.nextWithin(seconds(5))) match
         Piece(Stdout(b)) -> got.addAll(b)

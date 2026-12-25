@@ -1,0 +1,11 @@
+module dev.avinlang.ssh
+
+// Where macOS says how many bytes a connection has brought: `struct tcp_connection_info`, read as `long`s.
+@c(const: "TCP_CONNECTION_INFO")
+private val tcpInfo: int
+
+// The place of `tcpi_rxbytes`: after 56 bytes of smaller fields and four numbers of 8.
+private val TcpInfoArrived = 11
+
+// How many `long`s are asked for, `tcpi_rxbytes` the last of them.
+private val TcpInfoSize = 12

@@ -329,8 +329,9 @@ closing it says nothing.
 - **In the handshake the error is `Handshake`**, as every other failure there is, safe to retry.
 - **A relay whose local side does not read** leaves what arrives in the socket; more there is a sign of
   the host, and with 16 KiB there the host is not called silent, since it may have no room to answer in.
-- **With `keepaliveMax = 1` a second silent interval is asked for** where a wait ended within the first,
-  since the answer may have been read then, which libssh2 does not say.
+- **Whether anything came is asked of the system**, which counts the bytes a connection has brought
+  (`TCP_CONNECTION_INFO` on macOS, `TCP_INFO` on Linux). libssh2 does not say that it read the answer to a
+  keepalive, and any call may: a write reads what has arrived before it sends.
 - **An interval under a tenth of a second is taken as that**, and none, or less, is `Invalid`: one
   shorter than the time to the host and back would end sessions with hosts that are well.
 - **The answers stay in libssh2's queue**, one byte each, which nothing takes, and
@@ -390,10 +391,10 @@ with it in the next call that reads.
   may have just run out, and that is no mistake of the program's.
 - **The keepalive intervals are the session's, not the call's.** Every call that finds nothing looks
   whether one has ended, a call of no time too.
-- **What arrived is noticed before it is read.** libssh2 does not say that it read the answer to a
-  keepalive. A long wait ends as the answer arrives, but a call that does not wait would read it with
-  nobody the wiser, and a living host would be given up. So every operation looks at the socket first, and
-  `nextWithin` does not read at all where nothing has arrived since libssh2 last took everything in.
+- **An answer read by a call that did not wait for it counts**, since the system's own count of the bytes
+  that arrived is looked at as each interval ends. Looking at the socket before each read was tried, and
+  gave up a living host: an answer that came between the look and the read went unseen, over and over
+  where input was sent between waits of no time.
 - **A read may have begun a packet of its own**, telling the server it may send more, and the time may
   run out with that half sent, after which libssh2 sends nothing else. The session remembers the read,
   and whatever is called next makes it again first, keeping what it reads for its command.

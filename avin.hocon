@@ -14,5 +14,5 @@ c-libraries {
     headers    = ["<libssh2.h>", "<libssh2_sftp.h>"]
     install    = "libssh2 1.11 or later: `brew install libssh2`; Debian's libssh2-1-dev"
   }
-  libc { headers = ["<unistd.h>", "<poll.h>", "<sys/socket.h>"] }
+  libc { headers = ["<unistd.h>", "<poll.h>", "<sys/socket.h>", "<netinet/in.h>", "<netinet/tcp.h>"] }
 }

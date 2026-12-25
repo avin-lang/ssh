@@ -125,16 +125,16 @@ class Exec private (
       if duplex.holds then return Ok(duplex.next().map(c -> Piece(c)).getOrElse(NothingYet))
       if outDone and errDone then return Ok(Ended)
       var again = false
-      if not link.isOwing and link.hasNews(raw)
+      if not link.isOwing
         val found = taken()?
         if found is not NothingYet then return Ok(found)
         if link.sending
           // Whatever is called next has to finish this read's word to the server first.
           link.owes(() -> duplex.readAgain(ReadingOutput))
-        elif raw.queued() or raw.atEof() != 0
-          again = true
         else
-          link.drained = true
+          // As in `next`: what one stream's read left in libssh2's queue is read before the socket is
+          // waited for.
+          again = raw.queued() or raw.atEof() != 0
       if not again and not link.awaitWithin(ReadingOutput, deadline)? then return Ok(NothingYet)
 
   // What a read of each stream that has not ended gives without waiting.

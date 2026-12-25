@@ -50,9 +50,6 @@ private class Link(
   // The read to make again before anything else can be sent, where one with a time limit ended with its
   // word to the server half sent. It keeps what it reads for its command.
   private var owed: Option[() -> Result[unit, SshError]] = None
-  // Whether libssh2 has taken in everything that had arrived, so that only what the socket still brings,
-  // or what is queued for a channel already, can be news.
-  var drained = false
   // The channels of the commands open on the session, closed before it.
   val channels = Buffer[RawChannel]()
   // The SFTP subsystems open on the session, and the remote files open through them, closed before it.
@@ -68,8 +65,8 @@ private class Link(
   private var moved: Option[Severed] = None
   // The count of the intervals the host was silent in, where the options ask for keepalives.
   private val silence = silenceFor(options)
-  // How many bytes waited unread when the last interval ended.
-  private var unread = 0
+  // How many bytes had arrived from the host when the last interval ended.
+  private var arrived: long = 0
   // The user the server was asked about, and the methods it offers that user.
   var offered: Option[(string, Vector[string])] = None
 
@@ -87,11 +84,6 @@ private class Link(
     while owed.isDefined
       goOn()?
       if owed.isDefined then await("finish what was half sent", patience)?
-    drained = false
-    // The operation may read an answer the host gave since the last wait.
-    silence.foreach(s ->
-      if not sending and socket.readable() then s.heard()
-      s.leaves())
     sweep()
     Ok(())
 
@@ -123,7 +115,6 @@ private class Link(
   // Finishes a read that is owed before something is closed, at most the options' `closeTimeout`; where
   // it cannot be, the session is interrupted.
   private settle()
-    drained = false
     if dead or waiting
       owed = None
       return
@@ -133,15 +124,6 @@ private class Link(
         if sending then interrupted = true
         return
       if owed.isDefined and awaitUntil("finish what was half sent", Some(deadline)).isErr then return
-
-  // Whether reading `ch` now could give anything: something has arrived, or waits in libssh2. A read that
-  // could not is not made, since the answer to a keepalive that arrived just before it would be read with
-  // nobody the wiser, and a host asked over and over with short waits would look silent.
-  hasNews(ch: RawChannel) -> bool
-    if socket.readable()
-      silence.foreach(s -> s.heard())
-      return true
-    not drained or ch.queued() or ch.atEof() != 0
 
   // Checks the session belongs to the code running, and marks it interrupted where a wait of it never
   // finished.
@@ -480,9 +462,7 @@ private class Link(
       val woken = socket.wait(sending, limit)
       waiting = false
       if woken
-        silence.foreach(s ->
-          s.heard()
-          s.leaves())
+        silence.foreach(s -> s.heard())
         return Ok(true)
 
   // Ends the interval that has run out, if one has, and begins the next by asking the host for an
@@ -505,13 +485,13 @@ private class Link(
     Ok(Some(s.interval))
 
   // Whether the host has shown itself since the last interval ended, by what the socket says now: more
-  // has arrived from it, or it takes more of a packet half sent. A relay whose local side does not read
+  // has arrived from it, whoever has read it since, or it takes more of a packet half sent. A relay whose local side does not read
   // leaves what arrives unread, and a host whose bytes have filled the socket can send no answer, so with
   // much unread and nothing half sent it is not called silent.
   private stirred() -> bool
-    val before = unread
-    unread = socket.unread()
-    unread > before or (if sending then socket.writable() else unread >= UnreadUsual)
+    val before = arrived
+    arrived = socket.arrived()
+    arrived > before or (if sending then socket.writable() else socket.holdsOver(UnreadUsual - 1))
 
   // Sends a keepalive, which asks for an answer. None is sent where the host owes an answer already, to
   // the handshake or a login, before which the protocol allows none; nor where part of a packet is still
@@ -544,8 +524,7 @@ private class Link(
       None -> socket.waitWith(local, read, write, toHost)
     waiting = false
     silence.foreach(s ->
-      if toHost == 1 and socket.readable() or toHost == 2 and socket.writable() then s.heard()
-      s.leaves())
+      if toHost == 1 and socket.readable() or toHost == 2 and socket.writable() then s.heard())
     Ok(())
 
   // The error libssh2's `code` stands for, in its own words where it has them.
