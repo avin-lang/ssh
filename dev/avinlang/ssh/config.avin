@@ -34,31 +34,31 @@ private data Criterion
 // What the configuration says about one host: where to connect, as whom, with which keys, through
 // which jump host, and how to trust and keep the connection. `alias` is the name it was asked for.
 data HostConfig(
-  alias: string,
-  // The host to connect to: `HostName`, `%h` in it read as the alias, or the alias itself.
-  hostName: string,
-  // `User`, or the user running the program.
-  user: string,
-  // `Port`, or 22.
-  port: int,
-  // The `IdentityFile`s in the order given, `~` and the `%` tokens expanded; empty where none is.
-  identityFiles: Vector[string],
-  // `ProxyJump`: the jump hosts, `[user@]host[:port]` separated by commas; `None` where it is not set
-  // or is `none`.
-  proxyJump: Option[string],
-  // `StrictHostKeyChecking`: `yes` and `ask` are `Strict`, `accept-new`, `no` and `off` are
-  // `AcceptNew`, since no session accepts a changed key; `None` where it is not set.
-  hostKeys: Option[HostKeys],
-  // The first `UserKnownHostsFile`, `~` and the `%` tokens expanded.
-  knownHosts: Option[string],
-  // `ConnectTimeout`, where it is set and not 0.
-  connectTimeout: Option[Duration],
-  // `ServerAliveInterval`, where it is set and not 0.
-  keepalive: Option[Duration],
-  // `IdentitiesOnly yes`: log in with the identity files alone, never the agent.
-  identitiesOnly: bool = false,
-  // `ServerAliveCountMax`, where it is set, 0 read as 1.
-  keepaliveMax: Option[int] = None
+    alias: string,
+    // The host to connect to: `HostName`, `%h` in it read as the alias, or the alias itself.
+    hostName: string,
+    // `User`, or the user running the program.
+    user: string,
+    // `Port`, or 22.
+    port: int,
+    // The `IdentityFile`s in the order given, `~` and the `%` tokens expanded; empty where none is.
+    identityFiles: Vector[string],
+    // `ProxyJump`: the jump hosts, `[user@]host[:port]` separated by commas; `None` where it is not set
+    // or is `none`.
+    proxyJump: Option[string],
+    // `StrictHostKeyChecking`: `yes` and `ask` are `Strict`, `accept-new`, `no` and `off` are
+    // `AcceptNew`, since no session accepts a changed key; `None` where it is not set.
+    hostKeys: Option[HostKeys],
+    // The first `UserKnownHostsFile`, `~` and the `%` tokens expanded.
+    knownHosts: Option[string],
+    // `ConnectTimeout`, where it is set and not 0.
+    connectTimeout: Option[Duration],
+    // `ServerAliveInterval`, where it is set and not 0.
+    keepalive: Option[Duration],
+    // `IdentitiesOnly yes`: log in with the identity files alone, never the agent.
+    identitiesOnly: bool = false,
+    // `ServerAliveCountMax`, where it is set, 0 read as 1.
+    keepaliveMax: Option[int] = None,
 )
 
 impl HostConfig

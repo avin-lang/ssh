@@ -66,7 +66,9 @@ defaults()
   // The configuration from no text at all.
   assertEq(made(made(SshConfig.parse("")).host("plain.example.com")), h)
 
-@test("StrictHostKeyChecking: yes and ask are Strict, accept-new, no and off AcceptNew, in any case")
+@test(
+  "StrictHostKeyChecking: yes and ask are Strict, accept-new, no and off AcceptNew, in any case"
+)
 strictness()
   for (v, strict) in [
     ("yes", true),
@@ -315,7 +317,9 @@ connectByAlias()
     assertEq(s.port, port)
     assertEq(made(s.run("echo by-alias")).stdoutText, "by-alias\n")
 
-@test("IdentitiesOnly logs in with the identity file alone, and a key the server refuses is AuthFailed")
+@test(
+  "IdentitiesOnly logs in with the identity file alone, and a key the server refuses is AuthFailed"
+)
 identitiesOnly()
   if server() is Some((dir, port, user))
     val c = serverConfig(dir, port, user, "  IdentitiesOnly yes")

@@ -366,7 +366,9 @@ beforeLogin()
     made(s.authKey(user, s"$dir/client"))
     assert(made(s.run("true")).success)
 
-@test("output that is not UTF-8 reads as replacement characters in text, the bytes kept as they are")
+@test(
+  "output that is not UTF-8 reads as replacement characters in text, the bytes kept as they are"
+)
 binaryOutput()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)

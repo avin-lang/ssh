@@ -151,12 +151,11 @@ private verifyHostKey(
       val present = fs.exists(path)
       if present and list.readFile(path, knownHostFileOpenssh) < 0
         return Err(KnownHosts(path, "the file could not be read as an OpenSSH known-hosts file"))
-      val found = if present then list.check(
-        host,
-        port,
-        key,
-        knownHostTypePlain | knownHostKeyRaw | keyMask(kind),
-      ) else checkNotFound
+      val found =
+        if present
+          list.check(host, port, key, knownHostTypePlain | knownHostKeyRaw | keyMask(kind))
+        else
+          checkNotFound
       if found == checkMatch then return Ok(())
       if found == checkMismatch then return Err(ChangedHostKey(host, port, fingerprint))
       if found != checkNotFound

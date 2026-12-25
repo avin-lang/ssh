@@ -14,7 +14,9 @@ import dev.avinlang.ssh.{Exited, Interrupted, Pty, Session, Signalled, TimedOut}
 // so the terminal's output ends while it runs.
 private val outlivesOutput = "exec sh -c 'exec >/dev/null 2>&1 </dev/null; sleep 1; exit 3'"
 
-@test("a command on a terminal that closes its output and goes on running exits with its own status")
+@test(
+  "a command on a terminal that closes its output and goes on running exits with its own status"
+)
 terminalOutlivesOutput()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)
@@ -89,7 +91,9 @@ statusThenClose()
       assert(monotonic() - began < seconds(2))
       _ = e.close()
 
-@test("the session's timeout bounds a wait for a server that does not close, leaving it Interrupted")
+@test(
+  "the session's timeout bounds a wait for a server that does not close, leaving it Interrupted"
+)
 closeNeverComes()
   if server() is Some((dir, port, user))
     val s =

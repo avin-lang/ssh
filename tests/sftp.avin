@@ -286,7 +286,9 @@ timeoutMidUpload()
     _ = other.run(s"kill -KILL $server")
     local(other.close())
 
-@test("the session's timeout in the middle of a download is TimedOut, and the session closes at once")
+@test(
+  "the session's timeout in the middle of a download is TimedOut, and the session closes at once"
+)
 timeoutMidDownload()
   if server() is Some((dir, port, user))
     val s =

@@ -368,7 +368,9 @@ private class RawChannel
   @c("int libssh2_channel_close(LIBSSH2_CHANNEL *self)")
   sendClose() -> int
 
-  @c("int libssh2_channel_signal_ex(LIBSSH2_CHANNEL *self, const char *signame, size_t signame_len)")
+  @c(
+    "int libssh2_channel_signal_ex(LIBSSH2_CHANNEL *self, const char *signame, size_t signame_len)"
+  )
   signal(name: string, nameLength: long) -> int
 
   @c("int libssh2_channel_wait_closed(LIBSSH2_CHANNEL *self)")

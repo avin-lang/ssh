@@ -108,7 +108,9 @@ bigTransfer()
       made(t.closeWrite())
       assertEq(net(t.read(10)).length, 0)))
 
-@test("a tunnel to a port nobody listens on is ChannelRefused, safe to retry, and the session goes on")
+@test(
+  "a tunnel to a port nobody listens on is ChannelRefused, safe to retry, and the session goes on"
+)
 refusedPort()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)
@@ -155,7 +157,9 @@ severalTunnels()
       assert(made(cmd.wait()).success)
       _ = cmd.close()))
 
-@test("a cancellation in the middle of a tunnel's read stops it, and leaves the session Interrupted")
+@test(
+  "a cancellation in the middle of a tunnel's read stops it, and leaves the session Interrupted"
+)
 cancelMidStream()
   if server() is Some((dir, port, user))
     scope(sc -> withEcho(sc, echo ->
@@ -382,7 +386,9 @@ relayAfterSend()
       _ = conn.close()
       _ = t.close()))
 
-@test("a host that closes before it has read is TunnelEnded to a long send, what it sent still there")
+@test(
+  "a host that closes before it has read is TunnelEnded to a long send, what it sent still there"
+)
 sendToEnded()
   if server() is Some((dir, port, user))
     scope(sc -> withServer(sc, dismissing, bye ->

@@ -49,7 +49,9 @@ answeredAndWaiting()
     assert(monotonic() - began < seconds(7))
     assert(s2.close().isOk)
 
-@test("output on both streams is told apart, and kept while input waits, after keepalives were answered")
+@test(
+  "output on both streams is told apart, and kept while input waits, after keepalives were answered"
+)
 streamsAfterAnswers()
   if server() is Some((dir, port, user))
     val s = bounded(dir, port, user, testOptions(dir) with {keepalive = Some(millis(100))})

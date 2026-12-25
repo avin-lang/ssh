@@ -52,7 +52,8 @@ private carrying(from: () -> Array[byte], to: (Array[byte]) -> bool, up: bool, s
       var at = 0
       while at < bytes.length
         // What is left goes at once when the state changes.
-        val end = if state.load() == Dripping and bytes.length - at > 9 then at + 9 else bytes.length
+        val end =
+          if state.load() == Dripping and bytes.length - at > 9 then at + 9 else bytes.length
         if not to(bytes.slice(at, end)) then return
         at = end
         sleep(millis(1))
@@ -159,7 +160,9 @@ silentCommand() =
 @test("a command that prints without end is Disconnected once its host goes silent")
 printingCommand() =
   withSession(Some(Often), (s, state, how) ->
-    val e = made(s.exec("while :; do echo 0123456789012345678901234567890123456789; sleep 0.01; done"))
+    val e = made(
+      s.exec("while :; do echo 0123456789012345678901234567890123456789; sleep 0.01; done")
+    )
     for _ in 0..<20 do _ = made(e.next())
     state.store(how)
     givenUp(s"output $how", s, () ->
@@ -182,7 +185,9 @@ input() =
     state.store(how)
     givenUp(s"stdin $how", s, () -> e.stdin(patterned(Plenty))))
 
-@test("opening a channel, for a command, a tunnel or SFTP, is Disconnected once the host goes silent")
+@test(
+  "opening a channel, for a command, a tunnel or SFTP, is Disconnected once the host goes silent"
+)
 opening()
   withSession(Some(Often), (s, state, how) ->
     state.store(how)
@@ -203,7 +208,9 @@ login()
         state.store(how)
         givenUp(s"authKey $how", s, () -> s.authKey(user, s"$dir/client")))
 
-@test("a host silent before the handshake is done is Handshake, safe to retry, with no connect timeout")
+@test(
+  "a host silent before the handshake is done is Handshake, safe to retry, with no connect timeout"
+)
 handshake()
   if server() is Some((dir, port, _))
     for how in silences
@@ -214,7 +221,9 @@ handshake()
         assert(e is Handshake(_))
         assert(e.safeToRetry))
 
-@test("SFTP questions and transfers are Disconnected once the host goes silent, and closing frees them")
+@test(
+  "SFTP questions and transfers are Disconnected once the host goes silent, and closing frees them"
+)
 transfers()
   if server() is Some((dir, _, _))
     withSession(Some(Often), (s, state, how) ->
@@ -367,7 +376,9 @@ closesAfterDeadline()
           _ = withTimeout(millis(400), _ -> work(s, state, how))
           closesAtOnce(s"$what $how", s))
 
-@test("commands, SFTP and tunnels closed one by one after a deadline cut a wait off close at once too")
+@test(
+  "commands, SFTP and tunnels closed one by one after a deadline cut a wait off close at once too"
+)
 closesOneByOne()
   scope(sc -> withEcho(sc, echo ->
     withSession(None, (s, state, how) ->
@@ -398,7 +409,9 @@ closesUntouched()
         assert(s.close().isOk)
         assert(monotonic() - began < seconds(2)))
 
-@test("sessions cut off and never closed are given back by the collector, which does not wait either")
+@test(
+  "sessions cut off and never closed are given back by the collector, which does not wait either"
+)
 collectedSilent()
   if server() is Some((dir, port, user))
     for how in silences

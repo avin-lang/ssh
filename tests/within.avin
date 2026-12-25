@@ -187,7 +187,8 @@ piecesBetween()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)
     defer _ = s.close()
-    val e = made(s.exec("sleep 0.4; echo out; sleep 0.4; echo err >&2; sleep 0.4; echo last; exit 3"))
+    val e =
+      made(s.exec("sleep 0.4; echo out; sleep 0.4; echo err >&2; sleep 0.4; echo last; exit 3"))
     val (out, err, nothing) = readWithin(e, millis(50), () -> ())
     assertEq(text(out), "out\nlast\n")
     assertEq(text(err), "err\n")
@@ -198,7 +199,9 @@ piecesBetween()
     assert(made(e.nextWithin(seconds(5))) is Ended)
     _ = e.close()
 
-@test("a wait lasts as long as its limit where nothing comes, and ends at once where something does")
+@test(
+  "a wait lasts as long as its limit where nothing comes, and ends at once where something does"
+)
 lasts()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)
@@ -370,7 +373,9 @@ twoAtOnce()
     assert(made(commands(0).wait()) is Exited(1))
     assert(made(commands(1).wait()) is Exited(2))
 
-@test("output read off the socket by one command's wait is there at once for the other's, its end too")
+@test(
+  "output read off the socket by one command's wait is there at once for the other's, its end too"
+)
 readByTheOther()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)

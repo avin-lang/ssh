@@ -118,7 +118,9 @@ endedPartWay()
       Ok(_) -> fail("all was written")
       Err(e) -> assert(e.message.contains(CommandEnded.message))
 
-@test("a command that stops reading and goes on, or leaves a child behind, does not hold its input up")
+@test(
+  "a command that stops reading and goes on, or leaves a child behind, does not hold its input up"
+)
 stopsReading()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)
@@ -241,7 +243,9 @@ keepsAtMost()
     assert(failure(over.next()) is Interrupted)
     assert(s.close().isOk)
 
-@test("a command that prints without end beside reading its input takes all of it, kept or given out")
+@test(
+  "a command that prints without end beside reading its input takes all of it, kept or given out"
+)
 printsWithoutEnd()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)

@@ -217,7 +217,9 @@ readmeFollow()
     assertEq(made(follow(s, "echo out; echo err >&2; exit 5")), 5)
     assertEq(made(follow(s, "kill -TERM $$")), 128)
 
-@test("the README's third example: one command on several hosts at once, a host that fails among them")
+@test(
+  "the README's third example: one command on several hosts at once, a host that fails among them"
+)
 readmeOnEach()
   if server() is Some((dir, port, user))
     val answers =

@@ -189,7 +189,9 @@ pinnedOrder()
     assertEq(made(s.hostKeyFingerprint()), fp)
     _ = s.close()
 
-@test("a pinned fingerprint is all that is checked: the right one connects without a known_hosts file")
+@test(
+  "a pinned fingerprint is all that is checked: the right one connects without a known_hosts file"
+)
 pinned()
   if server() is Some((dir, port, _))
     val fp = made(connected(dir, port).hostKeyFingerprint())

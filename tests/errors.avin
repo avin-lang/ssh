@@ -20,9 +20,9 @@ messages()
     UnknownHostKey("h", 2222, "SHA256:x").message,
     "the host key of h:2222 is not known (SHA256:x)",
   )
-  assert(ChangedHostKey(
-    "h", 22, "SHA256:x"
-  ).message.contains("is not the one known for it (SHA256:x)"))
+  assert(
+    ChangedHostKey("h", 22, "SHA256:x").message.contains("is not the one known for it (SHA256:x)")
+  )
   assertEq(
     UnexpectedHostKey("SHA256:a", "SHA256:b").message,
     "the host key is SHA256:b, not the pinned SHA256:a",
