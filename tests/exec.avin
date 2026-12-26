@@ -7,12 +7,24 @@ import avin.threads.{sleep, withTimeout}
 import avin.time.{millis, monotonic, seconds}
 
 import dev.avinlang.ssh.{
-  Closed, Discard, Exited, Interrupted, Invalid, Merge, NotAuthenticated, Signalled, Stderr, Stdout,
-  TimedOut, Options, Session
+  self,
+  Closed,
+  Discard,
+  Exited,
+  Interrupted,
+  Invalid,
+  Merge,
+  NotAuthenticated,
+  Signalled,
+  Stderr,
+  Stdout,
+  TimedOut,
+  Options,
+  Session,
 }
 
 // Everything `e` prints, standard output and standard error apart, read to the end.
-drained(e: dev.avinlang.ssh.Exec) -> (string, string)
+drained(e: ssh.Exec) -> (string, string)
   val out = Buffer[byte]()
   val err = Buffer[byte]()
   loop
@@ -193,7 +205,7 @@ severalAtOnce()
   if server() is Some((dir, port, user))
     val s = loggedIn(dir, port, user)
     defer _ = s.close()
-    val running = Buffer[dev.avinlang.ssh.Exec]()
+    val running = Buffer[ssh.Exec]()
     for i in 0..<5
       running.addOne(made(s.exec(s"sleep 0.2; echo command$i")))
     // Read last first: the earlier commands' output waits in libssh2 meanwhile.
@@ -331,7 +343,7 @@ closeIgnoringCommand()
 
 // A command started on `s` that prints `up`, then runs `command`, read until `up` has come: the server
 // started it, so a signal sent now reaches it.
-started(s: Session, command: string) -> dev.avinlang.ssh.Exec
+started(s: Session, command: string) -> ssh.Exec
   val e = made(s.exec(s"echo up; exec $command"))
   assert(made(e.next()) is Some(Stdout(_)))
   e

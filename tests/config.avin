@@ -9,7 +9,17 @@ import avin.process
 import avin.time.seconds
 
 import dev.avinlang.ssh.{
-  AcceptNew, Config, Connect, HostConfig, Options, Pinned, Session, SshConfig, SshError, Strict
+  self,
+  AcceptNew,
+  Config,
+  Connect,
+  HostConfig,
+  Options,
+  Pinned,
+  Session,
+  SshConfig,
+  SshError,
+  Strict,
 }
 
 // The configuration `text` holds, which the test expects to be read.
@@ -62,7 +72,7 @@ defaults()
   assertEq(h.keepalive, None)
   assertEq(h.keepaliveMax, None)
   assert(not h.identitiesOnly)
-  assert(failure(parsedConfig("").host("")) is dev.avinlang.ssh.Invalid(_))
+  assert(failure(parsedConfig("").host("")) is ssh.Invalid(_))
   // The configuration from no text at all.
   assertEq(made(made(SshConfig.parse("")).host("plain.example.com")), h)
 
@@ -327,13 +337,13 @@ identitiesOnly()
     assert(s.isAuthenticated)
     _ = s.close()
     val stranger = parsedConfig(s"Host testbox\n  HostName 127.0.0.1\n  Port $port\n  User $user\n  IdentitiesOnly yes\n  IdentityFile $dir/stranger\n  UserKnownHostsFile $dir/known_hosts\n")
-    assert(failure(stranger.connect("testbox")) is dev.avinlang.ssh.AuthFailed(_, _))
+    assert(failure(stranger.connect("testbox")) is ssh.AuthFailed(_, _))
 
 @test("connect by alias checks the host key under the configuration's known-hosts file")
 aliasHostKey()
   if server() is Some((dir, port, user))
     val c = parsedConfig(s"Host testbox\n  HostName 127.0.0.1\n  Port $port\n  User $user\n  UserKnownHostsFile $dir/other_hosts\n")
-    assert(failure(c.connect("testbox")) is dev.avinlang.ssh.ChangedHostKey(_, _, _))
+    assert(failure(c.connect("testbox")) is ssh.ChangedHostKey(_, _, _))
 
 @test("connect through a ProxyJump host reaches the target, its key checked under its own name")
 proxyJump()
@@ -379,7 +389,7 @@ proxyJumpFails()
       s"Host nowhere\n  HostName 127.0.0.1\n  Port $dead\nHost viaDead\n  HostName localhost\n  Port $port\n  ProxyJump nowhere\nHost toDead\n  HostName 127.0.0.1\n  Port $dead\n  ProxyJump testbox\nHost bad1\n  ProxyJump user@[::1\nHost bad2\n  ProxyJump host:notaport\nHost bad3\n  ProxyJump ,\nHost loop\n  ProxyJump loop",
     )
     assert(failure(c.connect("viaDead")) is Connect(_))
-    assert(failure(c.connect("toDead")) is dev.avinlang.ssh.ChannelRefused(_))
+    assert(failure(c.connect("toDead")) is ssh.ChannelRefused(_))
     for alias in ["bad1", "bad2", "bad3"]
       assert(failure(c.connect(alias)) is Config(_, _, _))
     failure(c.connect("loop")) match

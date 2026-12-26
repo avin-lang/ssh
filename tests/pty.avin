@@ -4,8 +4,18 @@ module tests
 // standard error merged into standard output, an interactive shell and one without a terminal, a
 // terminal the server refuses, and the values a terminal cannot have.
 import dev.avinlang.ssh.{
-  ChannelRefused, Exec, Exited, Invalid, Merge, NotAuthenticated, Pty, Session, Stderr, Stdout,
-  TerminalMode
+  self,
+  ChannelRefused,
+  Exec,
+  Exited,
+  Invalid,
+  Merge,
+  NotAuthenticated,
+  Pty,
+  Session,
+  Stderr,
+  Stdout,
+  TerminalMode,
 }
 
 // What `e` writes until `wanted` has appeared in it, all of it as text; fails where it ends first.
@@ -204,7 +214,7 @@ invalidResize()
     assert(failure(e.resize(80, 0)) is Invalid(_))
     made(e.resize(1, 1))
     _ = e.close()
-    assert(failure(e.resize(80, 24)) is dev.avinlang.ssh.Closed)
+    assert(failure(e.resize(80, 24)) is ssh.Closed)
 
 @test("a terminal or a shell asked for before logging in is NotAuthenticated")
 ptyBeforeLogin()
