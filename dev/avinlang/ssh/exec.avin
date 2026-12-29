@@ -11,7 +11,9 @@ private val ReadingOutput = "read the command's output"
 
 // A piece of a command's output, as it arrived.
 data Chunk
+  // Bytes of its standard output.
   Stdout(bytes: Array[byte])
+  // Bytes of its standard error.
   Stderr(bytes: Array[byte])
 
 // What `Exec.nextWithin` found.

@@ -189,6 +189,7 @@ class SshConfig private (private val entries: Vector[Entry], val path: string)
         _ = conn.close()
       _ -> ()
 
+// Reading a configuration: the user's own file, another, or text.
 object SshConfig
   // The user's configuration, `~/.ssh/config`; an empty one where there is no such file.
   load() -> Result[SshConfig, SshError]

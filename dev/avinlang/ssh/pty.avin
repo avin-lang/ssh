@@ -63,6 +63,7 @@ object TerminalMode
   val Opost = 70
   // Newline written as carriage return and newline on output.
   val Onlcr = 72
-  // The input and output speeds.
+  // The input speed, in bits a second.
   val InputSpeed = 128
+  // The output speed, in bits a second.
   val OutputSpeed = 129

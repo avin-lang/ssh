@@ -1,3 +1,9 @@
+// SSH: commands run on another machine, files moved to and from it, and connections tunnelled through
+// it.
+//
+// A [Session] is one connection to a server, whose host key is checked before anything is sent. Log in
+// with one of its `auth` methods, then run commands, open a terminal, copy files over SFTP or
+// tunnel a connection. [SshConfig] reads the user's `~/.ssh/config`.
 module dev.avinlang.ssh
 
 // A session: one SSH connection to a server, its host key checked, logged in, running commands.
@@ -58,8 +64,10 @@ data StderrMode
 // after its session was closed answers `Closed`. A session nothing reaches and nothing closed is
 // given back by the collector, its commands first.
 class Session private (private val link: Link): io.Close
-  // The host and the port connected to, as given.
+  // The host connected to, as given.
   host -> string = link.host
+
+  // The port connected to, as given.
   port -> int = link.port
 
   // Whether the session can be used: open, and no operation of it stopped part-way.
@@ -274,6 +282,7 @@ class Session private (private val link: Link): io.Close
     link.close()
     Ok(())
 
+// Opening a session.
 object Session
   // A session with `host` at `port`, its host key checked as `options.hostKeys` says, not yet logged
   // in. `Connect` where the connection cannot be made in time, `Handshake` where the two ends cannot
