@@ -223,10 +223,8 @@ keepsAtMost()
       Stdout(b) ->
         total += long(b.length)
         if total > long(40 * Mebibyte)
-          tail = tail + string.fromUtf8Lossy(b.slice(
-            b.length - int(total - long(40 * Mebibyte)),
-            b.length,
-          ))
+          tail = tail
+            + string.fromUtf8Lossy(b.slice(b.length - int(total - long(40 * Mebibyte)), b.length))
       Stderr(_) -> fail("nothing was written to standard error")
     made(given.stdinReading(input, count))
     made(given.closeStdin())

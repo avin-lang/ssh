@@ -361,7 +361,7 @@ private cutOffs(dir: string) -> Vector[(string, (Session, Atomic[int], int) -> u
     state.store(how)
     _ = s.exec("true")),
   ("many commands", (s, state, how) ->
-  // Each sends a request, which with the socket full stops part-way: a packet that is no write.
+    // Each sends a request, which with the socket full stops part-way: a packet that is no write.
     state.store(how)
     loop
       if s.exec(string.fromUtf8Lossy(Array.fill(30000, byte(97)))).isErr then break),

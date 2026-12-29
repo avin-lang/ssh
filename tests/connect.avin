@@ -129,10 +129,12 @@ acceptNew()
 acceptNewAfterUnendedLine()
   if server() is Some((dir, port, _))
     val path = s"$dir/unended_hosts"
-    made(fs.writeText(
-      path,
-      "[example.invalid]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
-    ).mapErr(e -> fail(e.message)))
+    made(fs
+      .writeText(
+        path,
+        "[example.invalid]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+      )
+      .mapErr(e -> fail(e.message)))
     val s = made(Session.connect(
       "127.0.0.1",
       port,

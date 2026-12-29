@@ -38,10 +38,10 @@ private val shutBoth: int
 private val shutWrite: int
 
 @c(
-    "int socketpair(int domain, int type, int protocol, out int *ends)",
-    array: "ends",
-    length: "2",
-    errno,
+  "int socketpair(int domain, int type, int protocol, out int *ends)",
+  array: "ends",
+  length: "2",
+  errno,
 )
 private socketPairRaw(domain: int, kind: int, protocol: int) -> Result[Array[int], Errno]
 
